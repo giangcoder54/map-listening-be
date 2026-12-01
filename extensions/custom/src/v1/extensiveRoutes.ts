@@ -19,7 +19,8 @@
  * Guests can play free lessons; nothing is saved for them. A premium lesson needs Premium or Kim cương (lib/contentUnlocks.ts).
  */
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
-import { BASE_LANG, EL, RESUME_DAYS, SELF_RATINGS, isGood, langOf, levelRowOf, linesIn, moveAfter, thumbOf, type SelfRating } from '../lib/extensive';
+import { linesOf, subsOfLines } from '../lib/lines';
+import { BASE_LANG, EL, RESUME_DAYS, SELF_RATINGS, isGood, langOf, levelRowOf, moveAfter, thumbOf, type SelfRating } from '../lib/extensive';
 import { UUID_RE } from '../lib/lessons';
 import { wordKey } from '../lib/dict';
 import { cleanIpa } from '../lib/meanings';
@@ -29,6 +30,7 @@ import { isStaff } from '../lib/staff';
 import { MAX_FREEZES, recordPractice, vnDay } from '../lib/xp';
 import { addStudySeconds } from '../lib/studyTime';
 import { interestOf, rankAll, topicsParam } from '../lib/recommend';
+import { elGoes, sharedCards } from '../lib/lessonCards';
 
 const KEY_RE = /^[a-z0-9]{8}$/;
 
@@ -61,7 +63,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		SELECT l.id, l.short_id, COALESCE(tt.text, l.title) AS title, l.level, l.topic, COALESCE(tn.name, t.name) AS topic_name, l.is_premium, l.start_ms, l.end_ms,
 			sv.youtube_video_id, sv.thumbnail_url, sv.channel_name,
 			(SELECT count(*)::int FROM el_segments s WHERE s.lesson_id = l.id) AS parts,
-			(SELECT count(*)::int FROM el_attempts a WHERE a.lesson_id = l.id AND a.finished_at IS NOT NULL) AS plays
+			l.plays, l.starts
 			%DONE%
 		FROM el_lessons l
 		JOIN source_videos sv ON sv.id = l.source_video_id
@@ -147,16 +149,26 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			: sort === 'level' ? 'x.level, x.title'
 				: `x.done, abs(x.level - ${Number(myLevel)}), x.plays, x.title`;
 		if (sort === 'fit') {
-			// "For you": the whole filtered list ranked (a few hundred cards at most), then the page cut from it
+			// "For you": the whole filtered list ranked, as far as the page asked for. The cards are shared between visitors,
+			// the learner's goes laid over them (lib/lessonCards.ts), and filtered here as the SQL below filters them. The day's
+			// random draw goes row by row: a fixed order, else a go started elsewhere (it rewrites the lesson row) reshuffles pages
 			const picks = topicsParam(req.query?.topics);
 			const interest = await interestOf(database, userId, picks);
-			const { rows } = await database.raw(`SELECT x.*, (SELECT count(*)::int FROM el_attempts a WHERE a.lesson_id = x.id) AS starts
-				FROM (${cardSql(userId, reqLang(req))}${where}) x ${outer.length ? `WHERE ${outer.join(' AND ')}` : ''}`, params);
+			const cardLang = reqLang(req);
+			const [cards, goes] = await Promise.all([
+				sharedCards(`el:${cardLang}`, async () => (await database.raw(`SELECT * FROM (${cardSql(null, cardLang)}) x ORDER BY x.id`)).rows, isStaff(req.accountability)),
+				userId ? elGoes(database, userId) : null,
+			]);
+			const found = words.length ? new Set(params[params.length - 1] as string[]) : null;
+			const rows = cards.filter((r: any) => (!(level >= 1 && level <= 10) || r.level === level) && (!req.query?.topic || r.topic === String(req.query.topic)) && (!found || found.has(r.id)))
+				.map((r: any) => ({ ...r, ...goes?.get(r.id) }))
+				.filter((r: any) => (!(userId && status === 'todo') || (!r.done && r.open_part == null)) && (!(userId && status === 'done') || r.done)
+					&& (!(userId && status === 'doing') || (!r.done && r.open_part != null)) && (req.query?.premium !== 'free' || r.is_premium === false));
 			// Below my Level is easy listening (fine); above it is harder (fits less)
 			const fit = (r: any) => { const d = Number(r.level) - myLevel; return Math.max(0.05, d < 0 ? 1 + 0.25 * d : 1 - 0.4 * d); };
-			const ranked = rankAll(rows.map((r: any) => ({ ...card(r, acc), starts: r.starts })), interest, fit, `${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`);
+			const ranked = rankAll(rows.map((r: any) => ({ ...card(r, acc), starts: r.starts })), interest, fit, `${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`, page * limit);
 			const items = ranked.slice((page - 1) * limit, page * limit).map(({ starts, ...c }: any) => c);
-			return res.json({ success: true, data: { items, total: ranked.length, page, limit } });
+			return res.json({ success: true, data: { items, total: rows.length, page, limit } });
 		}
 		const { rows } = await database.raw(`SELECT *, count(*) OVER()::int AS full_count FROM (${cardSql(userId, reqLang(req))}${where}) x
 			${outer.length ? `WHERE ${outer.join(' AND ')}` : ''}
@@ -167,7 +179,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 	const findLesson = (key: string) => {
 		if (!KEY_RE.test(key) && !UUID_RE.test(key)) return null;
 		return database('el_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.transcript', 'sv.channel_name', 'sv.title as video_title')
+			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.title as video_title')
 			.where(UUID_RE.test(key) ? 'l.id' : 'l.short_id', key).first();
 	};
 
@@ -180,9 +192,9 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const acc = await accessOf(database, userId, 'el', logger, [l.id]);
 		const locked = acc.locked(l) && !req.accountability?.admin;
 		const lang = langOf(req.query?.lang);
-		const [segments, questions, me, vocab, notes, tr, open, finished] = await Promise.all([
+		const [segments, questions, me, vocab, notes, tr, open, finished, lines] = await Promise.all([
 			database('el_segments').where('lesson_id', l.id).orderBy('n'),
-			database('el_questions').select('id', 'segment_id', 'n', 'prompt', 'options', 'kind').where('lesson_id', l.id).orderBy('n'),
+			database('el_questions').select('id', 'segment_id', 'n', 'prompt', 'options', 'kind', 'answer', 'explain', 'answer_start', 'answer_end').where('lesson_id', l.id).orderBy('n'),
 			meOf(userId),
 			database('el_vocab').select('id', 'term', 'forms').where('lesson_id', l.id),
 			database('el_notes').select('id', 'n', 'term', 'forms', 'kind', 'explain', 'before').where('lesson_id', l.id).orderBy('n'),
@@ -190,11 +202,18 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			userId ? database('el_attempts').select('id', 'part').where({ user_id: userId, lesson_id: l.id }).whereNull('finished_at')
 				.where('date_created', '>', database.raw(`now() - interval '${RESUME_DAYS} days'`)).orderBy('date_created', 'desc').first() : null,
 			userId ? database('el_attempts').select('id').where({ user_id: userId, lesson_id: l.id }).whereNotNull('finished_at').orderBy('finished_at', 'desc').first() : null,
+			locked ? [] : linesOf(database, l.source_video_id, l.start_ms, l.end_ms),
 		]);
+		// The answer of each question (what POST /extensive/answer sends back) comes with the lesson, so the page shows right or
+		// wrong at once and saves the choice in the background. Only for a learner the lesson is open to (locked = no questions)
+		const answers = new Map(locked ? [] : await Promise.all(questions.map(async (x: any) => [x.id, {
+			answer: x.answer, explain: pickOr(tr, `q:${x.id}:explain`, x.explain), line: await answerLine({ ...x, source_video_id: l.source_video_id }),
+		}] as const)));
 		// Question text in the learner's language (keys q:<id>:prompt, q:<id>:o<i>), base text when missing
 		const q = (x: any) => ({
 			id: x.id, prompt: pickOr(tr, `q:${x.id}:prompt`, x.prompt),
 			options: (x.options as string[]).map((o, i) => pickOr(tr, `q:${x.id}:o${i}`, o)), kind: x.kind,
+			...(answers.has(x.id) ? { key: answers.get(x.id) } : {}),
 		});
 		const final = questions.find((x: any) => !x.segment_id);
 		return res.json({ success: true, data: {
@@ -204,7 +223,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			// A locked lesson shows its parts only: no question until it is open to this learner
 			segments: segments.map((s: any) => ({ n: s.n, start: s.start_ms, end: s.end_ms, questions: locked ? [] : questions.filter((x: any) => x.segment_id === s.id).map(q) })),
 			final: final && !locked ? q(final) : null,
-			lines: locked ? [] : linesIn(l.transcript, l.start_ms, l.end_ms),
+			lines: (lines as any[]).map(({ id, ...c }) => c),
 			// What to colour in the subtitles (the meanings come with /after)
 			marks: [...vocab.map((v: any) => ({ k: 'v', id: v.id, forms: [v.term, ...(v.forms || [])] })), ...notes.map((n: any) => ({ k: 'n', id: n.id, forms: [n.term, ...(n.forms || [])] }))],
 			// Shown before listening: only what the learner needs to follow the talk
@@ -244,7 +263,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const choice = Number(req.body?.choice);
 		if (!UUID_RE.test(id) || !Number.isInteger(choice)) return res.status(400).json({ success: false, message: 'Bad answer' });
 		const q = await database('el_questions as q').join('el_lessons as l', 'l.id', 'q.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('q.*', 'l.is_premium', 'l.status', 'sv.transcript').where('q.id', id).first();
+			.select('q.*', 'l.is_premium', 'l.status', 'l.source_video_id').where('q.id', id).first();
 		if (!q || (q.status !== 'published' && !isStaff(req.accountability))) return res.status(404).json({ success: false, message: 'Not found' });
 		// The answer, why and the subtitle line are the lesson's content: only for a learner the lesson is open to
 		if (!req.accountability?.admin && (await accessOf(database, userOf(req), 'el', logger, [q.lesson_id])).locked({ id: q.lesson_id, is_premium: q.is_premium })) {
@@ -259,7 +278,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		}
 		return res.json({ success: true, data: {
 			right, answer: q.answer, explain: pickOr(await trOf(q.lesson_id, reqLang(req)), `q:${id}:explain`, q.explain),
-			line: answerLine(q, q.transcript),
+			line: await answerLine(q),
 		} });
 	}));
 
@@ -279,8 +298,8 @@ export function registerExtensiveRoutes(router: any, context: any) {
 	}));
 
 	/** The subtitle line(s) that hold a question's answer */
-	const answerLine = (q: any, transcript: any) => {
-		const lines = q.answer_start != null ? linesIn(transcript, q.answer_start, q.answer_end ?? q.answer_start + 1) : [];
+	const answerLine = async (q: any) => {
+		const lines = q.answer_start != null ? await linesOf(database, q.source_video_id, q.answer_start, q.answer_end ?? q.answer_start + 1) : [];
 		return lines.length ? { start: Math.min(...lines.map((c) => c.start)), end: Math.max(...lines.map((c) => c.end)), text: lines.map((c) => c.text).join(' ') } : null;
 	};
 	/** The questions answered wrong in one go: the result lists them even after a reload */
@@ -288,8 +307,8 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const ids = Object.keys(answers).filter((id) => !answers[id]?.right);
 		if (!ids.length) return [];
 		const rows = await database('el_questions as q').join('el_lessons as l', 'l.id', 'q.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('q.id', 'q.answer', 'q.answer_start', 'q.answer_end', 'sv.transcript').where('q.lesson_id', lessonId).whereIn('q.id', ids);
-		return rows.map((q: any) => ({ question_id: q.id, answer: q.answer, line: answerLine(q, q.transcript) }));
+			.select('q.id', 'q.answer', 'q.answer_start', 'q.answer_end', 'l.source_video_id').where('q.lesson_id', lessonId).whereIn('q.id', ids);
+		return Promise.all(rows.map(async (q: any) => ({ question_id: q.id, answer: q.answer, line: await answerLine(q) })));
 	};
 
 	router.post('/extensive/attempts/:id/finish', wrap('finish', async (req, res) => {
@@ -400,27 +419,31 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		if (!l || (l.status !== 'published' && !(staff && req.query?.preview))) return res.status(404).json({ success: false, message: 'Not found' });
 		if ((await accessOf(database, userId, 'el', logger, [l.id])).locked(l) && !req.accountability?.admin) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Premium only' });
 		const lang = langOf(req.query?.lang);
-		const [vocab, notes, subs, tr, saved] = await Promise.all([
+		const [vocab, notes, tr, saved] = await Promise.all([
 			database('el_vocab').where('lesson_id', l.id).orderBy('n'),
 			database('el_notes').where('lesson_id', l.id).orderBy('n'),
-			database('el_line_subs').select('start_ms', 'text').where({ lesson_id: l.id, lang }),
 			trOf(l.id, lang),
 			userId ? database('user_words').select('word').where('user_id', userId) : [],
 		]);
 		const savedSet = new Set(saved.map((r: any) => r.word));
 		const ipaMap = await ipaOf(vocab.filter((v: any) => v.kind !== 'grammar').map((v: any) => v.term));
-		const subOf = new Map<number, string>(subs.map((r: any) => [r.start_ms, r.text]));
+		// The whole video's lines once: the range, and the vocabulary examples cut from it
+		const all = await linesOf(database, l.source_video_id, Math.min(l.start_ms, ...vocab.map((v: any) => v.at_start ?? l.start_ms)), Math.max(l.end_ms, ...vocab.map((v: any) => v.at_end ?? (v.at_start ?? 0) + 1)));
+		const within = (from: number, to: number) => all.filter((c) => c.end > from && c.start < to);
+		const range = within(l.start_ms, l.end_ms);
+		// Each line's translation in the learner's language (video_line_translations; a stale one stays hidden)
+		const subOf = await subsOfLines(database, range.map((c) => c.id), lang);
 		const exploreList: string[] = (l.explore || []).map((t: string, i: number) => pick(tr, `explore:${i}`, t)).filter(Boolean);
 		return res.json({ success: true, data: {
 			lang, summary: pick(tr, 'summary', l.summary), explore: exploreList,
 			vocab: vocab.map((v: any) => {
-				const eg = v.at_start != null ? linesIn(l.transcript, v.at_start, v.at_end ?? v.at_start + 1) : [];
+				const eg = v.at_start != null ? within(v.at_start, v.at_end ?? v.at_start + 1) : [];
 				return { id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, ipa: ipaMap.get(wordKey(v.term) || '') ?? null, meaning: pick(tr, `vocab:${v.n}`, v.meaning),
 					example: eg.map((c) => c.text).join(' ') || null, at: eg.length ? { start: Math.min(...eg.map((c) => c.start)), end: Math.max(...eg.map((c) => c.end)) } : null, saved: savedSet.has(wordKey(v.term)) };
 			}).filter((v: any) => v.meaning),
 			notes: notes.map((n: any) => ({ id: n.id, term: n.term, forms: n.forms || [], kind: n.kind, explain: pick(tr, `note:${n.n}`, n.explain), extra: pick(tr, `note_extra:${n.n}`, n.extra) })).filter((n: any) => n.explain),
 			// The transcript with its translation; `tr` is null when this language has none yet
-			lines: linesIn(l.transcript, l.start_ms, l.end_ms).map((c) => ({ ...c, tr: subOf.get(c.start) ?? null })),
+			lines: range.map(({ id, ...c }) => ({ ...c, tr: subOf.get(id)?.text ?? null })),
 		} });
 	}));
 
@@ -444,12 +467,12 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		// Saved into "Từ của tôi" (user_words, v1/wordsRoutes.ts), the one store every feature shares
 		const v = await database('el_vocab as v').join('el_lessons as l', 'l.id', 'v.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('v.*', 'sv.youtube_video_id', 'sv.transcript').where('v.id', id).first();
+			.select('v.*', 'sv.youtube_video_id', 'l.source_video_id').where('v.id', id).first();
 		const word = v ? wordKey(v.term) : null;
 		if (!v || !word) return res.status(404).json({ success: false, message: 'Not found' });
 		if (req.body?.saved === false) await database('user_words').where({ user_id: userId, word }).delete();
 		else {
-			const eg = v.at_start != null ? linesIn(v.transcript, v.at_start, v.at_end ?? v.at_start + 1) : [];
+			const eg = v.at_start != null ? await linesOf(database, v.source_video_id, v.at_start, v.at_end ?? v.at_start + 1) : [];
 			const ipa = v.kind === 'grammar' ? null : (await ipaOf([v.term])).get(word) ?? null;
 			await database('user_words').insert({
 				user_id: userId, word, shown: v.term, forms: v.forms || [], meaning: v.meaning, ipa, source: 'extensive', source_id: v.id,

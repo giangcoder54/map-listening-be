@@ -1,32 +1,28 @@
-/**
- * Small in-memory rate limits for public forms (register, contact, error reports).
- * One Directus process, so a Map is enough; a restart clears them.
- */
+/** Rate limits for public forms (register, contact, error reports, suggestions, AI explanations). */
 
 /**
- * The visitor's IP. nginx sets X-Real-IP to the connecting address ($remote_addr), which a client
- * cannot fake. X-Forwarded-For is NOT used: nginx appends to what the client sent, so its first
- * entry is whatever the client wrote.
+ * The visitor's IP. IP_CUSTOM_HEADER (the Directus setting, e.g. CF-Connecting-IP) comes first, for a
+ * proxy chain without this repo's nginx. Else X-Real-IP, which nginx sets to the visitor's address
+ * ($remote_addr), replacing anything the client sent.
  */
 export function clientIp(req: any): string {
+	const header = String(process.env.IP_CUSTOM_HEADER || '').trim().toLowerCase();
+	const custom = header && header !== 'false' ? String(req.headers?.[header] || '').trim() : '';
+	if (custom) return custom;
 	const real = String(req.headers?.['x-real-ip'] || '').trim();
 	return real || String(req.ip || req.socket?.remoteAddress || 'unknown');
 }
 
-const buckets = new Map<string, Map<string, number[]>>();
-
-/** true when `key` already made `max` calls in the last `windowMs` (the call is then not counted) */
-export function isLimited(bucket: string, key: string, max: number, windowMs: number): boolean {
-	let hits = buckets.get(bucket);
-	if (!hits) buckets.set(bucket, (hits = new Map()));
-	const now = Date.now();
-	const recent = (hits.get(key) || []).filter((t) => now - t < windowMs);
-	if (recent.length >= max) {
-		hits.set(key, recent);
-		return true;
+/**
+ * true when `key` already made `max` calls in the last `windowMs` (the call is then not counted). Counted in the
+ * database (migration 2027-01-17), so several API processes share one count. If it cannot be counted, the call is
+ * let through: a form must keep working.
+ */
+export async function isLimited(database: any, bucket: string, key: string, max: number, windowMs: number): Promise<boolean> {
+	try {
+		const { rows } = await database.raw('SELECT rate_limited(?, ?, ?) AS limited', [`${bucket}:${key}`, max, windowMs]);
+		return !!rows[0]?.limited;
+	} catch {
+		return false;
 	}
-	recent.push(now);
-	hits.set(key, recent);
-	if (hits.size > 10000) hits.clear();
-	return false;
 }

@@ -26,14 +26,35 @@ export default defineHook((registerEvents, context) => {
 	// User made without a role (e.g. in the Directus admin): Free User
 	registerDefaultRole(registerEvents, context);
 
-	// Referral / affiliate numbers edited in Directus (growth_settings): no restart needed
+	// Referral / affiliate numbers edited in Directus (growth_settings): no restart needed. A timer, not a schedule:
+	// every API process keeps its own copy, and a schedule runs in only one of them
 	refreshGrowthConfig(context.database, context.logger);
-	registerEvents.schedule('* * * * *', () => refreshGrowthConfig(context.database, context.logger));
+	setInterval(() => refreshGrowthConfig(context.database, context.logger), 60_000).unref();
 	action('growth_settings.items.create', () => refreshGrowthConfig(context.database, context.logger));
 	action('growth_settings.items.update', () => refreshGrowthConfig(context.database, context.logger));
 
 	// Kim cương: totals per day for the admin stats + ledger check, at 03:00 Vietnam time (lib/coinLedger.ts)
 	registerEvents.schedule('40 * * * *', async () => { await nightlyCoinJob(context.database, notifyAdmin, context.logger); });
+
+	// "The word in other videos": pick the lines of common words again, Mondays 03:30 Vietnam time (a few minutes
+	// of database work; migration 2027-01-15)
+	registerEvents.schedule('30 20 * * 0', async () => {
+		await context.database.raw('SELECT word_clip_picks_rebuild()').catch((e: any) => context.logger?.error?.(`[word-clips] rebuild failed: ${String(e)}`));
+	});
+
+	// Intensive key words: lines of other videos picked ahead (migration 2027-01-19). Every 5 minutes only the words not
+	// looked up yet (passages written by a script); all of them again Mondays 03:45 Vietnam time, so new videos are used
+	const pickClips = (everything: boolean) => context.database.raw('SELECT il_clip_picks_rebuild(?)', [everything])
+		.catch((e: any) => context.logger?.error?.(`[key-word-clips] rebuild failed: ${String(e)}`));
+	registerEvents.schedule('*/5 * * * *', async () => { await pickClips(false); });
+	registerEvents.schedule('45 20 * * 0', async () => { await pickClips(true); });
+
+	// Admin Dashboard: count the last 3 days again, 02:15 Vietnam time (migration 2027-01-16)
+	registerEvents.schedule('15 19 * * *', async () => {
+		await context.database.raw('SELECT stats_catch_up(3)').catch((e: any) => context.logger?.error?.(`[dashboard] nightly count failed: ${String(e)}`));
+		// Rate limit rows of callers that never came back
+		await context.database.raw('DELETE FROM rate_hits WHERE until < now()').catch(() => null);
+	});
 
 	// Phong Dau: rooms past their deadline give the fees back or pay out, every 10 minutes (lib/rooms.ts)
 	// Luyện cùng: rooms push their state over Directus's WebSocket (the browser sends { type: 'coop.sub', room })

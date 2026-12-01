@@ -38,7 +38,7 @@ export function registerAdminIlVocabRoutes(router: any, context: any) {
 		const meaning = String(body?.meaning || '').trim().slice(0, 300);
 		if (!meaning) return { error: 'Cần nghĩa tiếng Việt' };
 		const n = Number(body?.sentence_n);
-		const s = Number.isInteger(n) ? await database('il_sentences').where({ lesson_id: lessonId, n }).first('text') : null;
+		const s = Number.isInteger(n) ? await database('il_sentences_v').where({ lesson_id: lessonId, n }).first('text') : null;
 		if (!s) return { error: 'Chọn câu có từ này' };
 		// Heard in that sentence: each part, in order
 		let rest = ` ${tokens(s.text).join(' ')} `;

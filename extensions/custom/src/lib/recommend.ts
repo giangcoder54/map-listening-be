@@ -51,23 +51,29 @@ export async function interestOf(database: any, userId: string | null, guestPick
 	if (!userId) return out;
 
 	const left = `${Number(REC.leftAfterHours)} hours`;
+	// The weight is worked out in float8: in numeric (what extract() gives) it took 100 ms of a 10,000-go history.
+	// The learner's goes are folded to one row per lesson and outcome before the lessons and topics are joined: a
+	// long history is thousands of goes at a few hundred lessons. A go left counts only where the lesson was never
+	// finished; old goes count less (half-life REC.halfLifeDays).
+	const goes = (table: 'el_attempts' | 'il_attempts') => `SELECT lesson_id, fin,
+			sum(power(0.5::float8, extract(epoch FROM now() - at)::float8 / 86400 / ${Number(REC.halfLifeDays)})) AS w
+		FROM (SELECT lesson_id, finished_at IS NOT NULL AS fin, coalesce(finished_at, date_created) AS at, date_created,
+				bool_or(finished_at IS NOT NULL) OVER (PARTITION BY lesson_id) AS ever
+			FROM ${table} WHERE user_id = ?) a
+		WHERE fin OR (NOT ever AND date_created < now() - interval '${left}')
+		GROUP BY lesson_id, fin`;
 	const { rows } = await database.raw(`
 		WITH ev AS (
-			SELECT l.topic AS topic, a.finished_at IS NOT NULL AS fin, coalesce(a.finished_at, a.date_created) AS at
-			FROM el_attempts a JOIN el_lessons l ON l.id = a.lesson_id
-			WHERE a.user_id = ? AND (a.finished_at IS NOT NULL OR (a.date_created < now() - interval '${left}'
-				AND NOT EXISTS (SELECT 1 FROM el_attempts b WHERE b.user_id = a.user_id AND b.lesson_id = a.lesson_id AND b.finished_at IS NOT NULL)))
+			SELECT l.topic AS topic, a.fin, a.w
+			FROM (${goes('el_attempts')}) a JOIN el_lessons l ON l.id = a.lesson_id
 			UNION ALL
-			SELECT ${lessonTopicSql('l')}, a.finished_at IS NOT NULL, coalesce(a.finished_at, a.date_created)
-			FROM il_attempts a JOIN il_lessons l ON l.id = a.lesson_id JOIN source_videos sv ON sv.id = l.source_video_id ${TOPIC_JOINS}
-			WHERE a.user_id = ? AND (a.finished_at IS NOT NULL OR (a.date_created < now() - interval '${left}'
-				AND NOT EXISTS (SELECT 1 FROM il_attempts b WHERE b.user_id = a.user_id AND b.lesson_id = a.lesson_id AND b.finished_at IS NOT NULL)))
+			SELECT ${lessonTopicSql('l')}, a.fin, a.w
+			FROM (${goes('il_attempts')}) a JOIN il_lessons l ON l.id = a.lesson_id JOIN source_videos sv ON sv.id = l.source_video_id ${TOPIC_JOINS}
 		)
 		SELECT topic,
 			coalesce(sum(w) FILTER (WHERE fin), 0)::float AS pos,
 			coalesce(sum(w) FILTER (WHERE NOT fin), 0)::float AS neg
-		FROM (SELECT topic, fin, power(0.5, extract(epoch FROM now() - at) / 86400.0 / ${Number(REC.halfLifeDays)}) AS w FROM ev) x
-		WHERE topic IS NOT NULL GROUP BY topic`, [userId, userId]);
+		FROM ev WHERE topic IS NOT NULL GROUP BY topic`, [userId, userId]);
 	for (const r of rows) { const x = at(r.topic); x.a += Number(r.pos); x.b += Number(r.neg); }
 	return out;
 }
@@ -100,6 +106,35 @@ const seeded = (seed: string) => {
 };
 export const betaSample = (a: number, b: number) => { const x = gamma(a); return x / (x + gamma(b)); };
 
+/**
+ * Items best first (equal scores in the order given), put in order only as far as they are read: a row takes a few
+ * cards from the top, and sorting the whole list for every batch of rankAll made it slow down steeply with the
+ * number of lessons. Can be read more than once.
+ */
+function* bestFirst<T>(scored: { r: T; s: number }[], keep?: (r: T) => boolean): Generator<T> {
+	const heap = scored.map((x, i) => ({ r: x.r, s: x.s, i })).filter((x) => !keep || keep(x.r));
+	// A score that is not a number counts as equal, as sort() takes it: those rows stay in the order given
+	const before = (a: { s: number; i: number }, b: { s: number; i: number }) => { const d = a.s - b.s; return d > 0 || (!(d < 0) && a.i < b.i); };
+	const sink = (from: number) => {
+		for (let at = from; ;) {
+			const l = 2 * at + 1, r = l + 1;
+			let top = at;
+			if (l < heap.length && before(heap[l]!, heap[top]!)) top = l;
+			if (r < heap.length && before(heap[r]!, heap[top]!)) top = r;
+			if (top === at) return;
+			[heap[at], heap[top]] = [heap[top]!, heap[at]!];
+			at = top;
+		}
+	};
+	for (let i = (heap.length >> 1) - 1; i >= 0; i--) sink(i);
+	while (heap.length) {
+		const first = heap[0]!;
+		const last = heap.pop()!;
+		if (heap.length) { heap[0] = last; sink(0); }
+		yield first.r;
+	}
+}
+
 /** Topics that are "mine": picked, or liked by what the learner did */
 export const mineOf = (interest: Interest) => new Set([...interest].filter(([, x]) => x.picked || (x.a >= REC.mineMinA && x.a / (x.a + x.b) >= REC.mineMean)).map(([t]) => t));
 
@@ -124,10 +159,11 @@ export function recommend<T extends RecRow>(rows: T[], interest: Interest, n: nu
 	const mine = mineOf(interest);
 	const open = rows.filter((r) => !r.done);
 
-	const byScore = (score: (r: T) => number) => open.map((r) => ({ r, s: score(r) * (0.9 + 0.2 * rnd()) })).sort((x, y) => y.s - x.s).map((x) => x.r);
+	// Every open row is scored (the random draws go row by row); the ordering is done as the rows are taken
+	const byScore = (score: (r: T) => number) => open.map((r) => ({ r, s: score(r) * (0.9 + 0.2 * rnd()) }));
 	const used = new Map<string, number>();
 	const taken = new Set<string>();
-	const take = (list: T[], max: number, perTopic: number, reason: Reason, into: (T & { reason: Reason })[]) => {
+	const take = (list: Iterable<T>, max: number, perTopic: number, reason: Reason, into: (T & { reason: Reason })[]) => {
 		for (const r of list) {
 			if (into.length >= max) break;
 			if (taken.has(r.id) || (used.get(r.topic || '') || 0) >= perTopic) continue;
@@ -140,19 +176,21 @@ export function recommend<T extends RecRow>(rows: T[], interest: Interest, n: nu
 	if (!mine.size) {
 		// Nothing known yet: every topic draws from its Beta, the lessons others finish lead
 		const out: (T & { reason: Reason })[] = [];
-		take(byScore((r) => (0.5 + th(r.topic)) * quality(r) * fit(r) * lockF(r)), n, REC.maxPerTopic, 'open', out);
+		take(bestFirst(byScore((r) => (0.5 + th(r.topic)) * quality(r) * fit(r) * lockF(r))), n, REC.maxPerTopic, 'open', out);
 		return out;
 	}
 	const nExplore = Math.max(1, Math.round(n * REC.exploreShare));
-	const interestRows = byScore((r) => th(r.topic) * fit(r) * lockF(r) * (0.8 + 0.4 * quality(r))).filter((r) => r.topic && mine.has(r.topic));
-	const exploreRows = byScore((r) => quality(r) * fit(r) * lockF(r) * (0.5 + 0.5 * th(r.topic))).filter((r) => !r.topic || !mine.has(r.topic));
+	const interestScores = byScore((r) => th(r.topic) * fit(r) * lockF(r) * (0.8 + 0.4 * quality(r)));
+	const exploreScores = byScore((r) => quality(r) * fit(r) * lockF(r) * (0.5 + 0.5 * th(r.topic)));
+	const interestRows = () => bestFirst(interestScores, (r) => !!r.topic && mine.has(r.topic));
+	const exploreRows = () => bestFirst(exploreScores, (r) => !r.topic || !mine.has(r.topic));
 
 	const ex: (T & { reason: Reason })[] = [];
-	take(exploreRows, nExplore, 1, 'explore', ex);
+	take(exploreRows(), nExplore, 1, 'explore', ex);
 	const inn: (T & { reason: Reason })[] = [];
-	take(interestRows, n - ex.length, REC.maxPerTopic, 'interest', inn);
+	take(interestRows(), n - ex.length, REC.maxPerTopic, 'interest', inn);
 	// Not enough of my topics: fill with more from the others
-	if (inn.length + ex.length < n) take(exploreRows, n - inn.length, REC.maxPerTopic, 'explore', ex);
+	if (inn.length + ex.length < n) take(exploreRows(), n - inn.length, REC.maxPerTopic, 'explore', ex);
 
 	// Interest first (the first card is the "go on" one), an explore card every few slots
 	const out: (T & { reason: Reason })[] = [];
@@ -168,20 +206,23 @@ export function recommend<T extends RecRow>(rows: T[], interest: Interest, n: nu
  * The whole list in "For you" order: batches of 4 from recommend() (about one in four from another topic),
  * so every page has the same mix; lessons already done go last. The draw is seeded (learner + day + picks),
  * so page 2 continues page 1 and the list only changes when the learner's interest does.
+ * upTo: only that many cards are wanted (a page and the pages before it); they are the first ones of the whole list,
+ * and the rest is not worked out.
  */
-export function rankAll<T extends RecRow>(rows: T[], interest: Interest, fit: (r: T) => number, seed: string): (T & { reason?: Reason })[] {
+export function rankAll<T extends RecRow>(rows: T[], interest: Interest, fit: (r: T) => number, seed: string, upTo = Infinity): (T & { reason?: Reason })[] {
 	const prev = rnd;
 	rnd = seeded(seed);
 	try {
 		let rest = rows.filter((r) => !r.done);
 		const out: (T & { reason?: Reason })[] = [];
-		while (rest.length) {
+		while (rest.length && out.length < upTo) {
 			const batch = recommend(rest, interest, 4, fit);
 			if (!batch.length) break;
 			const ids = new Set(batch.map((b) => b.id));
 			out.push(...batch);
 			rest = rest.filter((r) => !ids.has(r.id));
 		}
+		if (out.length >= upTo) return out;
 		// What the topic and Level rules left out (a topic's third lesson in every batch is never refused for long, but be safe)
 		out.push(...rest);
 		return [...out, ...rows.filter((r) => r.done)];

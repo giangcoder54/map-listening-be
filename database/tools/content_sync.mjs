@@ -2,10 +2,12 @@
 //
 // base    = what the server got at the last deploy (--base dump, then --cleanup, then deploy/migration-order.txt)
 // local   = the local database
-// The file holds only the rows local added or changed since base, and never deletes:
+// The file holds only the rows local added or changed since base, and deletes nothing but replaced sentence lines:
 //   new row      INSERT ... ON CONFLICT DO NOTHING
 //   changed row  UPDATE only while the server still holds the base values (an edit made on the server wins, with a warning)
 // It is then rehearsed twice on a copy (--server dump, a fresh one from the server; default: the base).
+// The file is written only when the rehearsal leaves no video with two sentence lines over the same moment
+// that local does not have (the same line under two ids, or both sides cut it their own way).
 //
 //   node database/tools/content_sync.mjs --base D:/backup-server/to-upload/db-merged.dump \
 //        --cleanup D:/backup-server/to-upload/cleanup-test-data.sql [--server D:/backup-server/<new>/db.dump]
@@ -28,7 +30,16 @@ const TABLES = [
 	'review_quotes', 'review_quote_translations', 'dyk_cards', 'dyk_translations',
 ]
 // Counted from what learners do: the server keeps its own
-const SKIP_COLUMNS = { listening_lessons: ['learners_count'] }
+// Lines and their translations: each database stamps its own times when the migrations make them
+const SKIP_COLUMNS = {
+	listening_lessons: ['learners_count'],
+	il_lessons: ['plays', 'starts'],
+	el_lessons: ['plays', 'starts'],
+	video_lines: ['date_created', 'date_updated'],
+	video_line_translations: ['date_created', 'date_updated'],
+}
+// Counters (a subset of the above) are not sent with a new row either: the server's starts at its default
+const COUNTERS = ['learners_count', 'plays', 'starts']
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const arg = name => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : null }
@@ -80,7 +91,7 @@ function diff(from, to) {
 			if (d.length) changed.push({ row, old, cols: d })
 		}
 		const gone = [...before.keys()].filter(id => !after.has(id))
-		if (added.length || changed.length || gone.length) out.push({ t, key, cols, added, changed, gone })
+		if (added.length || changed.length || gone.length) out.push({ t, key, cols, added, changed, gone, goneRows: gone.map(id => before.get(id)) })
 	}
 	return out
 }
@@ -92,12 +103,20 @@ const literal = value => {
 }
 const names = list => list.map(c => `"${c}"`).join(', ')
 
+/** Pairs of sentence lines of one video saying the same moment: the middle of one falls inside the other */
+const overlaps = db => query(db, `select a.id || ' ' || b.id || '|' || sv.youtube_video_id || '|' || a.start_ms || '|' || a.text
+	from video_lines a join video_lines b on b.source_video_id = a.source_video_id and b.kind = 'sentence' and b.id <> a.id
+		and (a.start_ms + a.end_ms) / 2 >= b.start_ms and (a.start_ms + a.end_ms) / 2 < b.end_ms
+	join source_videos sv on sv.id = a.source_video_id
+	where a.kind = 'sentence';`)
+
 function toSql(changes) {
-	const out = ['-- Made by database/tools/content_sync.mjs. Content only; nothing is deleted; safe to run twice.', '\\set ON_ERROR_STOP on', "set client_encoding = 'UTF8';", 'begin;']
-	for (const { t, key, cols, added, changed } of changes) {
+	const out = ['-- Made by database/tools/content_sync.mjs. Content only; deletes only replaced sentence lines nothing uses; safe to run twice.', '\\set ON_ERROR_STOP on', "set client_encoding = 'UTF8';", 'begin;']
+	for (const { t, key, cols, added, changed } of changes.filter(c => c.added.length || c.changed.length)) {
 		out.push(`\n-- ${t}: ${added.length} new, ${changed.length} changed`)
+		const sent = cols.filter(c => !COUNTERS.includes(c))
 		for (let i = 0; i < added.length; i += 500) {
-			out.push(`insert into "${t}" (${names(cols)}) select ${names(cols)} from jsonb_populate_recordset(null::"${t}", ${literal(added.slice(i, i + 500))}::jsonb) on conflict do nothing;`)
+			out.push(`insert into "${t}" (${names(sent)}) select ${names(sent)} from jsonb_populate_recordset(null::"${t}", ${literal(added.slice(i, i + 500))}::jsonb) on conflict do nothing;`)
 		}
 		for (const c of changed) {
 			const where = key.map(k => `t."${k}" = n."${k}"`).join(' and ')
@@ -116,6 +135,19 @@ end $do$;`)
 			out.push(`select setval(s, greatest((select max("${k}"::text::bigint) from "${t}"), 1)) from (select pg_get_serial_sequence('${t}', '${k}') s) x where s is not null;`)
 		}
 	}
+	// The one delete: a sentence line local replaced (a sentence re-timed or re-cut) would stay beside its
+	// successor. Only while the server holds it as in base, no sentence or clip uses it and no person translated it.
+	const lines = changes.find(c => c.t === 'video_lines')
+	const replaced = (lines?.goneRows || []).filter(r => r.kind === 'sentence')
+		.map(({ id, text, start_ms, end_ms }) => ({ id, text, start_ms, end_ms }))
+	if (replaced.length) {
+		out.push(`\n-- video_lines: ${replaced.length} replaced on local`)
+		out.push(`delete from video_lines t using jsonb_populate_recordset(null::video_lines, ${literal(replaced)}::jsonb) o
+  where t.id = o.id and t.kind = 'sentence' and (t.text, t.start_ms, t.end_ms) = (o.text, o.start_ms, o.end_ms)
+    and not exists (select 1 from il_sentences s where s.line_id = t.id)
+    and not exists (select 1 from listening_clip_lines c where c.line_id = t.id)
+    and not exists (select 1 from video_line_translations v where v.line_id = t.id and v.origin = 'human');`)
+	}
 	out.push('commit;', '')
 	return out.join('\n')
 }
@@ -125,12 +157,9 @@ try {
 	build('sync_base', arg('base'), arg('cleanup'))
 	const changes = diff('sync_base', LOCAL)
 	console.log('\nChanged on local since then:')
-	for (const c of changes) console.log(`  ${c.t.padEnd(28)} new ${c.added.length}, changed ${c.changed.length}${c.gone.length ? `, removed on local ${c.gone.length} (NOT removed on the server)` : ''}`)
-	const sql = toSql(changes.filter(c => c.added.length || c.changed.length))
+	for (const c of changes) console.log(`  ${c.t.padEnd(28)} new ${c.added.length}, changed ${c.changed.length}${c.gone.length ? `, removed on local ${c.gone.length} (NOT removed on the server${c.t === 'video_lines' ? ', except replaced sentence lines nothing uses' : ''})` : ''}`)
+	const sql = toSql(changes)
 	const file = join(root, 'deploy/content-sync.sql')
-	writeFileSync(file, sql)
-	console.log(`\nWritten: ${file} (${(Buffer.byteLength(sql) / 1024).toFixed(0)} KB)`)
-
 	console.log('\nRehearsal...')
 	build('sync_server', arg('server') || arg('base'), arg('server') ? null : arg('cleanup'))
 	for (const go of [1, 2]) {
@@ -142,12 +171,24 @@ try {
 	let bad = 0
 	for (const c of changes) {
 		const server = rows('sync_server', c.t, c.key)
-		const wrong = (row, cols) => { const s = server.get(JSON.stringify(c.key.map(k => row[k]))); return !s || cols.some(k => JSON.stringify(s[k]) !== JSON.stringify(row[k])) }
+		const wrong = (row, cols) => { const s = server.get(JSON.stringify(c.key.map(k => row[k]))); return !s || cols.some(k => !(SKIP_COLUMNS[c.t] || []).includes(k) && JSON.stringify(s[k]) !== JSON.stringify(row[k])) }
 		const n = c.added.filter(r => wrong(r, c.cols)).length + c.changed.filter(x => wrong(x.row, x.cols)).length
 		if (n) console.log(`  ${c.t}: ${n} row(s) differ from local`)
 		bad += n
 	}
 	console.log(bad ? `  ${bad} row(s) differ` : '  every row sent now matches local')
+
+	const known = new Set(overlaps(LOCAL).map(l => l.split('|')[0]))
+	const doubled = overlaps('sync_server').filter(l => !known.has(l.split('|')[0]))
+	if (doubled.length) {
+		console.error(`\nSTOPPED: ${doubled.length} pair(s) of sentence lines would be doubled on the server. ${file} was NOT written.`)
+		for (const l of doubled.slice(0, 20)) console.error('  ' + l.split('|').slice(1).join('  '))
+		process.exitCode = 1
+	}
+	else {
+		writeFileSync(file, sql)
+		console.log(`\nWritten: ${file} (${(Buffer.byteLength(sql) / 1024).toFixed(0)} KB)`)
+	}
 }
 finally {
 	drop('sync_base')

@@ -7,13 +7,14 @@
  *                             every lesson used in the period, most used / hardest first
  *                             (the page paginates them)
  *   PUT /admin/goals       { month, targets: { <metric>: number | null } }  null = no goal
+ *   POST /admin/dashboard/rebuild   count all history again
  *   POST   /admin/releases      { day: YYYY-MM-DD, title }  a change shipped, marked on the charts
  *   DELETE /admin/releases/:id
  *   GET /admin/my-progress ?month=  the caller's lessons vs the team goal; admins and
  *                          content editors (admins also get every author's numbers)
  *
  * Definitions (the three modes count alike: Connected Speech incl. the practice bank,
- * Intensive Listening, Extensive Listening; see ANSWERS / FINISHES / STARTS below):
+ * Intensive Listening, Extensive Listening; counted in stats_count_days, migration 2027-01-16):
  *   answer           a clip answered, an Intensive sentence typed, an Extensive question answered
  *   active learner   an account with at least one answer that day
  *   WAU / MAU        active learners in the 7 / 30 days up to that day
@@ -23,6 +24,10 @@
  *   lessons published  Connected Speech only (the other two keep no publish date)
  *
  * North Star: weekly learners = accounts that finished at least one lesson of any mode that week.
+ *
+ * Learning numbers are read from stats_user_day (2027-01-16_dashboard_stats.sql: counted ahead per account, day and
+ * lesson; today is counted again on every computation). Sign-ups, sales, lessons published and the
+ * visitor events are read where they are.
  *
  * Team and test accounts (directus_users.is_internal, 2026-10-21_analytics.sql) are left out
  * of every number.
@@ -35,6 +40,7 @@
  *
  */
 import { staffRole } from '../lib/staff';
+import { forget, heavy } from '../lib/heavy';
 
 const TZ = 'Asia/Ho_Chi_Minh';
 const PERIODS = [7, 30, 90];
@@ -43,28 +49,6 @@ type GoalMetric = (typeof GOAL_METRICS)[number];
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 /** SQL: the row's user (column `col`, may be NULL for a guest) is not a team or test account */
 const real = (col: string) => `NOT EXISTS (SELECT 1 FROM directus_users iu WHERE iu.id = ${col} AND iu.is_internal)`;
-
-/** Every answer of the three modes: (user_id, at). Extensive keeps no time per answer: its go's. */
-const ANSWERS = `
-	SELECT user_id, date_created AS at FROM listening_attempts
-	UNION ALL
-	SELECT a.user_id, r.date_created FROM il_results r JOIN il_attempts a ON a.id = r.attempt_id
-	UNION ALL
-	SELECT user_id, coalesce(finished_at, date_created) FROM el_attempts, jsonb_object_keys(el_attempts.answers)`;
-/** Lessons finished: (user_id, lesson_id, at). Intensive / Extensive: the first finish only */
-const FINISHES = `
-	SELECT user_id, lesson_id, completed_at AS at FROM listening_progress WHERE status = 'completed' AND completed_at IS NOT NULL
-	UNION ALL
-	SELECT user_id, lesson_id, min(finished_at) FROM il_attempts WHERE finished_at IS NOT NULL GROUP BY 1, 2
-	UNION ALL
-	SELECT user_id, lesson_id, min(finished_at) FROM el_attempts WHERE finished_at IS NOT NULL GROUP BY 1, 2`;
-/** Lessons started: (user_id, lesson_id, at), once per learner and lesson */
-const STARTS = `
-	SELECT user_id, lesson_id, date_created AS at FROM listening_lesson_learners
-	UNION ALL
-	SELECT user_id, lesson_id, min(date_created) FROM il_attempts GROUP BY 1, 2
-	UNION ALL
-	SELECT user_id, lesson_id, min(date_created) FROM el_attempts GROUP BY 1, 2`;
 
 /** 'YYYY-MM-DD' of `date` in Vietnam */
 const vnDay = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(date);
@@ -92,32 +76,57 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 	};
 	const bad = (message: string) => Object.assign(new Error(message), { status: 400 });
 
-	/** One row per Vietnam day from `from` to `to` (inclusive) */
-	const dailySeries = async (from: string, to: string) => (await database.raw(`
+	/**
+	 * One row per Vietnam day from `from` to `to` (inclusive). wau / mau: each active day counts its account for the
+	 * following 7 / 30 days up to the next active day, so the running sum of +1 / -1 is the number of accounts.
+	 */
+	const dailySeries = async (database: any, from: string, to: string) => (await database.raw(`
 		WITH days AS (
 			SELECT d::date AS day,
 				(d::timestamp AT TIME ZONE '${TZ}') AS t0,
 				((d + interval '1 day')::timestamp AT TIME ZONE '${TZ}') AS t1
 			FROM generate_series(?::date, ?::date, interval '1 day') AS d
 		),
-		answers AS (${ANSWERS}),
-		starts AS (${STARTS}),
-		finishes AS (${FINISHES})
-		SELECT to_char(day, 'YYYY-MM-DD') AS day,
-			(SELECT count(*) FROM directus_users WHERE status = 'active' AND NOT is_internal AND gl_created_at >= t0 AND gl_created_at < t1)::int AS new_users,
-			(SELECT count(*) FROM directus_users WHERE status = 'active' AND NOT is_internal AND gl_created_at < t1)::int AS total_users,
-			(SELECT count(DISTINCT user_id) FROM answers WHERE at >= t0 AND at < t1 AND ${real('user_id')})::int AS dau,
-			(SELECT count(DISTINCT user_id) FROM answers WHERE at >= t1 - interval '7 days' AND at < t1 AND ${real('user_id')})::int AS wau,
-			(SELECT count(DISTINCT user_id) FROM answers WHERE at >= t1 - interval '30 days' AND at < t1 AND ${real('user_id')})::int AS mau,
-			(SELECT count(*) FROM answers WHERE at >= t0 AND at < t1 AND ${real('user_id')})::int AS attempts,
-			(SELECT count(*) FROM starts WHERE at >= t0 AND at < t1 AND ${real('user_id')})::int AS lesson_starts,
-			(SELECT count(*) FROM finishes WHERE at >= t0 AND at < t1 AND ${real('user_id')})::int AS completions,
+		s AS MATERIALIZED (
+			SELECT day, user_id, answers, starts, finishes FROM stats_user_day
+			WHERE day BETWEEN ?::date - 29 AND ?::date AND ${real('user_id')}
+		),
+		per AS (
+			SELECT day, sum(answers) AS attempts, sum(starts) AS lesson_starts, sum(finishes) AS completions
+			FROM s GROUP BY day
+		),
+		-- one row per account and active day
+		act AS MATERIALIZED (
+			SELECT day, lead(day) OVER (PARTITION BY user_id ORDER BY day) AS next
+			FROM (SELECT user_id, day FROM s WHERE answers > 0 AND user_id IS NOT NULL GROUP BY user_id, day) a
+		),
+		active AS MATERIALIZED (SELECT day, count(*) AS dau FROM act GROUP BY day),
+		-- MATERIALIZED: read once, not once per day of the series
+		w AS MATERIALIZED (
+			SELECT d, sum(n) AS n FROM (SELECT day AS d, 1 AS n FROM act UNION ALL SELECT least(next, day + 7), -1 FROM act) x GROUP BY d
+		),
+		m AS MATERIALIZED (
+			SELECT d, sum(n) AS n FROM (SELECT day AS d, 1 AS n FROM act UNION ALL SELECT least(next, day + 30), -1 FROM act) x GROUP BY d
+		),
+		joined AS (
+			SELECT (gl_created_at AT TIME ZONE '${TZ}')::date AS d, count(*) AS n FROM directus_users
+			WHERE status = 'active' AND NOT is_internal AND gl_created_at IS NOT NULL GROUP BY 1
+		)
+		SELECT to_char(days.day, 'YYYY-MM-DD') AS day,
+			coalesce((SELECT n FROM joined WHERE joined.d = days.day), 0)::int AS new_users,
+			coalesce((SELECT sum(n) FROM joined WHERE joined.d <= days.day), 0)::int AS total_users,
+			coalesce(active.dau, 0)::int AS dau,
+			coalesce((SELECT sum(n) FROM w WHERE w.d <= days.day), 0)::int AS wau,
+			coalesce((SELECT sum(n) FROM m WHERE m.d <= days.day), 0)::int AS mau,
+			coalesce(per.attempts, 0)::int AS attempts,
+			coalesce(per.lesson_starts, 0)::int AS lesson_starts,
+			coalesce(per.completions, 0)::int AS completions,
 			(SELECT count(*) FROM listening_lessons WHERE status = 'published' AND coalesce(kind, 'pattern') <> 'bank' AND published_at >= t0 AND published_at < t1)::int AS lessons_published
-		FROM days ORDER BY day
-	`, [from, to])).rows;
+		FROM days LEFT JOIN per ON per.day = days.day LEFT JOIN active ON active.day = days.day ORDER BY days.day
+	`, [from, to, from, to])).rows;
 
 	/** Paid orders and revenue per currency between two Vietnam days (inclusive) */
-	const sales = async (from: string, to: string) => {
+	const sales = async (database: any, from: string, to: string) => {
 		const rows = (await database.raw(`
 			SELECT lower(currency) AS currency, count(*)::int AS orders, sum(amount)::bigint AS amount
 			FROM purchase_histories
@@ -152,18 +161,12 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 		)`;
 
 	/** Visited -> opened a lesson -> pressed Start -> finished one; with an account; came back */
-	const visitorJourney = async (from: string, to: string) => (await database.raw(`
+	const visitorJourney = async (database: any, from: string, to: string) => (await database.raw(`
 		WITH ${PEOPLE_CTE},
 		/* Intensive / Extensive goes in the period: a go is opened and started; finished when closed in it */
 		other AS (
-			SELECT 'u:' || g.user_id::text AS person, bool_or((g.finished_at AT TIME ZONE '${TZ}')::date BETWEEN ?::date AND ?::date) AS finished
-			FROM (
-				SELECT user_id, date_created, finished_at FROM il_attempts
-				UNION ALL
-				SELECT user_id, date_created, finished_at FROM el_attempts
-			) g
-			WHERE (g.date_created AT TIME ZONE '${TZ}')::date BETWEEN ?::date AND ?::date
-				OR (g.finished_at AT TIME ZONE '${TZ}')::date BETWEEN ?::date AND ?::date
+			SELECT 'u:' || user_id::text AS person, bool_or(go_done) AS finished
+			FROM stats_user_day WHERE day BETWEEN ?::date AND ?::date AND go
 			GROUP BY 1
 		),
 		per AS (
@@ -184,14 +187,14 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 			count(*) FILTER (WHERE account)::int AS with_account,
 			count(*) FILTER (WHERE days >= 2)::int AS came_back
 		FROM per
-	`, [from, to, from, to, from, to, from, to])).rows[0];
+	`, [from, to, from, to])).rows[0];
 
 	/**
 	 * Home page: people whose day started there (their `visit` was to /, /vi...) or who used its
 	 * ear test -> played the clip -> picked an answer (the right one) -> clicked on to the
 	 * lessons; and of them, who opened a lesson / pressed Start that day or later in the period.
 	 */
-	const landingFunnel = async (from: string, to: string) => (await database.raw(`
+	const landingFunnel = async (database: any, from: string, to: string) => (await database.raw(`
 		WITH ${PEOPLE_CTE},
 		landed AS (
 			SELECT person, min(day) AS day FROM p
@@ -223,7 +226,7 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 	 * Coming back, by sign-up week (last 8 weeks): accounts active (an answer or any event) on
 	 * the day after sign-up, in days 1-7 and in days 8-30. `*_due` = accounts old enough for it.
 	 */
-	const comingBack = async (today: string) => (await database.raw(`
+	const comingBack = async (database: any, today: string) => (await database.raw(`
 		WITH u AS (
 			SELECT id, (gl_created_at AT TIME ZONE '${TZ}')::date AS d0
 			FROM directus_users
@@ -231,23 +234,29 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 				AND gl_created_at >= (date_trunc('week', ?::date) - interval '7 weeks')::timestamp AT TIME ZONE '${TZ}'
 		),
 		learned AS (
-			SELECT DISTINCT user_id, (at AT TIME ZONE '${TZ}')::date AS d FROM (${ANSWERS}) x WHERE user_id IN (SELECT id FROM u)
+			SELECT DISTINCT user_id, day AS d FROM stats_user_day WHERE answers > 0 AND user_id IN (SELECT id FROM u)
 		),
 		act AS (
 			SELECT user_id, d FROM learned
 			UNION
 			SELECT DISTINCT user_id, day FROM learning_events WHERE user_id IN (SELECT id FROM u)
 		),
+		/* One pass over the activity per account (EXISTS per sign-up read all of it again for every account) */
+		a AS (
+			SELECT u.id, bool_or(act.d = u.d0) AS day0, bool_or(act.d = u.d0 + 1) AS day1,
+				bool_or(act.d BETWEEN u.d0 + 1 AND u.d0 + 7) AS week1, bool_or(act.d BETWEEN u.d0 + 8 AND u.d0 + 30) AS month1
+			FROM u JOIN act ON act.user_id = u.id GROUP BY u.id
+		),
+		l AS (
+			SELECT u.id, bool_or(x.d = u.d0 + 1) AS day1, bool_or(x.d BETWEEN u.d0 + 1 AND u.d0 + 7) AS week1,
+				bool_or(x.d BETWEEN u.d0 + 8 AND u.d0 + 30) AS month1
+			FROM u JOIN learned x ON x.user_id = u.id GROUP BY u.id
+		),
 		f AS (
 			SELECT u.id, u.d0, date_trunc('week', u.d0)::date AS week,
-				EXISTS (SELECT 1 FROM act WHERE act.user_id = u.id AND act.d = u.d0) AS day0,
-				EXISTS (SELECT 1 FROM act WHERE act.user_id = u.id AND act.d = u.d0 + 1) AS day1,
-				EXISTS (SELECT 1 FROM act WHERE act.user_id = u.id AND act.d BETWEEN u.d0 + 1 AND u.d0 + 7) AS week1,
-				EXISTS (SELECT 1 FROM act WHERE act.user_id = u.id AND act.d BETWEEN u.d0 + 8 AND u.d0 + 30) AS month1,
-				EXISTS (SELECT 1 FROM learned l WHERE l.user_id = u.id AND l.d = u.d0 + 1) AS day1_learned,
-				EXISTS (SELECT 1 FROM learned l WHERE l.user_id = u.id AND l.d BETWEEN u.d0 + 1 AND u.d0 + 7) AS week1_learned,
-				EXISTS (SELECT 1 FROM learned l WHERE l.user_id = u.id AND l.d BETWEEN u.d0 + 8 AND u.d0 + 30) AS month1_learned
-			FROM u
+				coalesce(a.day0, false) AS day0, coalesce(a.day1, false) AS day1, coalesce(a.week1, false) AS week1, coalesce(a.month1, false) AS month1,
+				coalesce(l.day1, false) AS day1_learned, coalesce(l.week1, false) AS week1_learned, coalesce(l.month1, false) AS month1_learned
+			FROM u LEFT JOIN a ON a.id = u.id LEFT JOIN l ON l.id = u.id
 		)
 		SELECT to_char(week, 'YYYY-MM-DD') AS week, count(*)::int AS signups,
 			count(*) FILTER (WHERE day0)::int AS learned_day0,
@@ -261,37 +270,33 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 	`, [today, today, today, today, today, today, today, today, today, today])).rows;
 
 	/** North Star, the last 12 weeks (Monday first, this week so far last) */
-	const weeklyLearners = async (today: string) => (await database.raw(`
+	const weeklyLearners = async (database: any, today: string) => (await database.raw(`
 		WITH w AS (
 			SELECT generate_series(date_trunc('week', ?::date) - interval '11 weeks', date_trunc('week', ?::date), interval '1 week')::date AS week
 		),
 		done AS (
-			SELECT user_id, (date_updated AT TIME ZONE '${TZ}')::date AS d FROM listening_progress WHERE status = 'completed' AND user_id IS NOT NULL
-			UNION
-			SELECT user_id, (completed_at AT TIME ZONE '${TZ}')::date FROM listening_progress WHERE completed_at IS NOT NULL AND user_id IS NOT NULL
-			UNION
-			SELECT user_id, day FROM learning_events WHERE event = 'result' AND user_id IS NOT NULL
-			UNION
-			SELECT user_id, (finished_at AT TIME ZONE '${TZ}')::date FROM il_attempts WHERE finished_at IS NOT NULL
-			UNION
-			SELECT user_id, (finished_at AT TIME ZONE '${TZ}')::date FROM el_attempts WHERE finished_at IS NOT NULL
+			SELECT user_id, day AS d FROM stats_user_day
+			WHERE done AND user_id IS NOT NULL AND day >= date_trunc('week', ?::date)::date - 77
 		)
 		SELECT to_char(w.week, 'YYYY-MM-DD') AS week,
 			(SELECT count(DISTINCT done.user_id) FROM done WHERE done.d >= w.week AND done.d < w.week + 7 AND ${real('done.user_id')})::int AS learners
 		FROM w ORDER BY w.week
-	`, [today, today])).rows;
+	`, [today, today, today])).rows;
 
-	router.get('/admin/dashboard', admin(async (req, res) => {
-		const days = PERIODS.includes(Number(req.query.days)) ? Number(req.query.days) : 30;
-		const today = vnDay(new Date());
-		const month = MONTH_RE.test(String(req.query.month || '')) ? String(req.query.month) : today.slice(0, 7);
+	/** The whole dashboard, read through one connection (`database` here is heavy()'s transaction) */
+	const dashboard = async (database: any, days: number, today: string, month: string) => {
 		const from = addDays(today, -(days - 1));
 		const prevFrom = addDays(from, -days);
 		const prevTo = addDays(from, -1);
 
+		// What happened since the last count: today (and the days since the last count, if any)
+		await database.raw('SELECT stats_catch_up(0)');
+		// Room to sort and group in memory instead of on disk, for this transaction only
+		await database.raw("SET LOCAL work_mem = '32MB'");
+
 		// Both periods in one go: the first `days` rows are the previous period
-		const all = await dailySeries(prevFrom, today);
-		const [now, before] = await Promise.all([sales(from, today), sales(prevFrom, prevTo)]);
+		const all = await dailySeries(database, prevFrom, today);
+		const [now, before] = await Promise.all([sales(database, from, today), sales(database, prevFrom, prevTo)]);
 
 		// ── Goals of `month` ──
 		const monthFrom = `${month}-01`;
@@ -299,8 +304,8 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 		const monthTo = `${month}-${String(monthDays).padStart(2, '0')}`;
 		// Days of the month already lived (0 for a future month, all of it for a past one)
 		const elapsed = today < monthFrom ? 0 : today > monthTo ? monthDays : Number(today.slice(8, 10));
-		const monthSeries = elapsed ? await dailySeries(monthFrom, elapsed === monthDays ? monthTo : today) : [];
-		const monthSales = elapsed ? await sales(monthFrom, monthTo) : { orders: 0, revenue: [] };
+		const monthSeries = elapsed ? await dailySeries(database, monthFrom, elapsed === monthDays ? monthTo : today) : [];
+		const monthSales = elapsed ? await sales(database, monthFrom, monthTo) : { orders: 0, revenue: [] };
 		const sum = (k: string) => monthSeries.reduce((n: number, r: any) => n + r[k], 0);
 		const actual: Record<GoalMetric, number> = {
 			lessons_published: sum('lessons_published'),
@@ -329,35 +334,14 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 
 		// ── Lessons in the period, the three modes ──
 		const lessons = (await database.raw(`
-			WITH r AS (
-				SELECT (?::date::timestamp AT TIME ZONE '${TZ}') AS t0, ((?::date + 1)::timestamp AT TIME ZONE '${TZ}') AS t1
-			),
-			/* one row per answer; score: 0-1 on a first try, null on a later one */
-			ans AS (
-				SELECT lesson_id, user_id, date_created AS at,
-					CASE WHEN attempt_number = 1 THEN CASE WHEN is_correct THEN 1.0 ELSE 0.0 END END AS score
-				FROM listening_attempts WHERE lesson_id IS NOT NULL AND answer IS DISTINCT FROM '[HEARD]'
-				UNION ALL
-				SELECT a.lesson_id, a.user_id, x.date_created,
-					CASE WHEN x.round = 1 THEN x.words_right::numeric / nullif(x.words_total, 0) END
-				FROM il_results x JOIN il_attempts a ON a.id = x.attempt_id
-				UNION ALL
-				SELECT e.lesson_id, e.user_id, coalesce(e.finished_at, e.date_created), CASE WHEN (q.value->>'right')::boolean THEN 1.0 ELSE 0.0 END
-				FROM el_attempts e, jsonb_each(e.answers) q
-			),
-			a AS (
-				SELECT lesson_id, count(*)::int AS attempts, count(DISTINCT user_id)::int AS learners,
-					avg(score) AS accuracy, count(score)::int AS first_tries
-				FROM ans, r WHERE at >= r.t0 AND at < r.t1 AND ${real('user_id')}
+			WITH u AS (
+				SELECT lesson_id,
+					sum(tries)::int AS attempts, count(DISTINCT user_id) FILTER (WHERE tries > 0)::int AS learners,
+					sum(first_tries)::int AS first_tries, sum(score) / nullif(sum(first_tries), 0) AS accuracy,
+					sum(starts)::int AS starts, sum(finishes)::int AS completions
+				FROM stats_user_day
+				WHERE day BETWEEN ?::date AND ?::date AND lesson_id IS NOT NULL AND ${real('user_id')}
 				GROUP BY 1
-			),
-			s AS (
-				SELECT lesson_id, count(*)::int AS starts
-				FROM (${STARTS}) x, r WHERE at >= r.t0 AND at < r.t1 AND ${real('user_id')} GROUP BY 1
-			),
-			c AS (
-				SELECT lesson_id, count(*)::int AS completions
-				FROM (${FINISHES}) x, r WHERE at >= r.t0 AND at < r.t1 AND ${real('user_id')} GROUP BY 1
 			),
 			l AS (
 				SELECT l.id, l.short_id, l.text, l.status, 'cs' AS mode, sk.name AS skill
@@ -368,13 +352,9 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 				SELECT id, short_id, title, status, 'el', NULL FROM el_lessons
 			)
 			SELECT l.id, l.short_id, l.text, l.status, l.mode, l.skill,
-				coalesce(s.starts, 0) AS starts, coalesce(a.learners, 0) AS learners, coalesce(a.attempts, 0) AS attempts,
-				coalesce(c.completions, 0) AS completions, coalesce(a.first_tries, 0) AS first_tries, a.accuracy
-			FROM l
-			LEFT JOIN a ON a.lesson_id = l.id
-			LEFT JOIN s ON s.lesson_id = l.id
-			LEFT JOIN c ON c.lesson_id = l.id
-			WHERE a.lesson_id IS NOT NULL OR s.lesson_id IS NOT NULL OR c.lesson_id IS NOT NULL
+				u.starts, u.learners, u.attempts, u.completions, u.first_tries, u.accuracy
+			FROM l JOIN u ON u.lesson_id = l.id
+			WHERE u.attempts > 0 OR u.starts > 0 OR u.completions > 0
 		`, [from, today])).rows.map((r: any) => ({ ...r, accuracy: r.accuracy == null ? null : Number(r.accuracy) }));
 		const popular = [...lessons]
 			.sort((x: any, y: any) => y.starts - x.starts || y.attempts - x.attempts || y.completions - x.completions);
@@ -384,9 +364,9 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 			.sort((x: any, y: any) => x.accuracy - y.accuracy);
 
 		const [journey, landing, retention, eventsSince, northStar, releases] = await Promise.all([
-			visitorJourney(from, today), landingFunnel(from, today), comingBack(today),
+			visitorJourney(database, from, today), landingFunnel(database, from, today), comingBack(database, today),
 			database('learning_events').where('human', true).min('day as d').first().then((r: any) => (r?.d ? vnDay(new Date(r.d)) : null)),
-			weeklyLearners(today),
+			weeklyLearners(database, today),
 			// Every change since the start of the 12 weeks of the North Star chart
 			database.raw(`
 				SELECT r.id, to_char(r.day, 'YYYY-MM-DD') AS day, r.title, u.email
@@ -396,9 +376,8 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 			`, [prevFrom, today]).then((r: any) => r.rows),
 		]);
 
-		return res.json({
-			success: true,
-			data: {
+		return {
+				computed_at: new Date().toISOString(),
 				timezone: TZ,
 				today,
 				days,
@@ -417,8 +396,26 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 				retention,
 				north_star: northStar,
 				releases,
-			},
-		});
+		};
+	};
+
+	// Kept 5 minutes (?fresh=1 computes again): it reads the whole history (lib/heavy.ts)
+	router.get('/admin/dashboard', admin(async (req, res) => {
+		const days = PERIODS.includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+		const today = vnDay(new Date());
+		const month = MONTH_RE.test(String(req.query.month || '')) ? String(req.query.month) : today.slice(0, 7);
+		const data = await heavy(database, `dashboard:${days}:${today}:${month}`, (db) => dashboard(db, days, today, month),
+			{ ttlMs: 5 * 60 * 1000, fresh: req.query.fresh === '1' });
+		return res.json({ success: true, data });
+	}));
+
+	// All history again (after deleting lessons or fixing old rows). One at a time; learners are not blocked.
+	let rebuilding: Promise<unknown> | null = null;
+	router.post('/admin/dashboard/rebuild', admin(async (_req, res) => {
+		rebuilding ??= database.raw('SELECT stats_rebuild()').finally(() => { rebuilding = null; });
+		await rebuilding;
+		forget('dashboard:');
+		return res.json({ success: true });
 	}));
 
 	router.post('/admin/releases', admin(async (req, res) => {
@@ -427,6 +424,7 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 		if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) throw bad('day must be YYYY-MM-DD');
 		if (!title) throw bad('title is required');
 		const [row] = await database('admin_releases').insert({ day, title, user_created: req.accountability.user }).returning(['id']);
+		forget('dashboard:');
 		return res.json({ success: true, data: { id: row?.id ?? row } });
 	}));
 
@@ -434,6 +432,7 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 		const id = Number(req.params.id);
 		if (!Number.isInteger(id) || id <= 0) throw bad('Invalid id');
 		const n = await database('admin_releases').where({ id }).delete();
+		forget('dashboard:');
 		return n ? res.json({ success: true }) : res.status(404).json({ success: false, message: 'Not found' });
 	}));
 
@@ -457,6 +456,7 @@ export function registerAdminDashboardRoutes(router: any, context: any) {
 				}
 			}
 		});
+		forget('dashboard:');
 		return res.json({ success: true });
 	}));
 

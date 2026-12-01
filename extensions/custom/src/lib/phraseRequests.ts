@@ -5,6 +5,8 @@
  * chuẩn hoá) được gộp vào một dòng và tăng request_count, để admin sắp theo độ
  * phổ biến trong Directus.
  */
+import { isLimited } from './rateLimit';
+
 const TABLE = 'phrase_requests';
 
 let tableReady: Promise<void> | null = null;
@@ -54,24 +56,9 @@ export function ensurePhraseRequestsTable(database: any, logger?: any): Promise<
 const normalizePhrase = (phrase: string) =>
 	phrase.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, '').replace(/\s+/g, ' ').trim();
 
-// Chống spam trong bộ nhớ, không ghi xuống đâu cả: tối đa 5 lần gửi / giờ / tài khoản.
-// Mất khi Directus khởi động lại - chấp nhận được với một form gợi ý.
+// Chống spam: tối đa 5 lần gửi / giờ / tài khoản (lib/rateLimit.ts, chỉ giữ mã băm trong 1 giờ).
 const RATE_LIMIT = 5;
 const RATE_WINDOW_MS = 60 * 60 * 1000;
-const recentSubmits = new Map<string, number[]>();
-
-function isRateLimited(key: string): boolean {
-	const now = Date.now();
-	const hits = (recentSubmits.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
-	if (hits.length >= RATE_LIMIT) {
-		recentSubmits.set(key, hits);
-		return true;
-	}
-	hits.push(now);
-	recentSubmits.set(key, hits);
-	if (recentSubmits.size > 5000) recentSubmits.clear();
-	return false;
-}
 
 export async function handlePhraseRequest(req: any, res: any, database: any, logger?: any) {
 	const body = req.body || {};
@@ -94,7 +81,7 @@ export async function handlePhraseRequest(req: any, res: any, database: any, log
 		return res.status(400).json({ success: false, code: 'INVALID_PHRASE', message: 'Please enter a phrase (up to 80 characters).' });
 	}
 
-	if (isRateLimited(String(userId))) {
+	if (await isLimited(database, 'phrase-request', String(userId), RATE_LIMIT, RATE_WINDOW_MS)) {
 		return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', message: 'Too many suggestions. Please try again later.' });
 	}
 

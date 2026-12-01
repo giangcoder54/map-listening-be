@@ -27,11 +27,17 @@ const FILLER = /^(oh|ooh|uh|uhh|um|mm|mmm|mum|mah|hmm|ah|eh|ha|la|na|da|yeah|yea
 const isFiller = (text: string) => { const w = tokens(text); return !w.length || w.every((x) => FILLER.test(x)); };
 const tidy = (text: string) => String(text || '').replace(/\[[^\]]*\]|\([^)]*\)|[♪♫]/g, ' ').replace(/\s+/g, ' ').trim();
 
-/** Subtitle cues -> sentences. A transcript with punctuation is joined up to the end of each sentence; one without
+/** Subtitle cues -> sentences (`join: false`: one cue each). A transcript with punctuation is joined up to the end of each sentence; one without
  *  (lyrics) keeps a line per cue. A cue ends where the next one starts, at the latest. */
-export const sentencesOf = (cues: Cue[]): Omit<Cut, 'part'>[] => {
+export const sentencesOf = (cues: Cue[], opts: { join?: boolean } = {}): Omit<Cut, 'part'>[] => {
 	const list = cues.map((c) => ({ text: tidy(c.text), start: Math.round(Number(c.start)), end: Math.round(Number(c.end)) }))
 		.filter((c) => c.text && Number.isFinite(c.start) && Number.isFinite(c.end)).sort((a, b) => a.start - b.start);
+	// The shared lines of a video are already one sentence each (docs/shared-transcript-spec.md): one line = one sentence,
+	// only humming, too short and too long lines are left out
+	if (opts.join === false) {
+		return list.filter((c) => !isFiller(c.text) && c.end - c.start >= 600 && tokens(c.text).length <= 18)
+			.map((c) => ({ text: c.text, start_ms: c.start, end_ms: c.end }));
+	}
 	for (let i = 0; i < list.length - 1; i++) if (list[i]!.end > list[i + 1]!.start && list[i + 1]!.start > list[i]!.start) list[i]!.end = list[i + 1]!.start;
 	const ends = (t: string) => /[.?!]["'”’]?$/.test(t);
 	const prose = list.filter((c) => ends(c.text)).length >= list.length * 0.3;

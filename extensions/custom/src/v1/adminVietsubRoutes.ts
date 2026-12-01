@@ -120,7 +120,7 @@ export function registerAdminVietsubRoutes(router: any, context: any) {
 		if (!clip?.source_video_id) return res.status(404).json({ success: false, message: 'Clip not found' });
 
 		await database.transaction(async (trx: any) => {
-			const have = await trx('video_lines').select('id', 'text', 'start_ms').where('source_video_id', clip.source_video_id);
+			const have = await trx('video_lines').select('id', 'text', 'start_ms').where({ source_video_id: clip.source_video_id, kind: 'caption' });
 			await trx('listening_clip_lines').where('clip_id', clip.id).del();
 			for (const [sort, l] of given.entries()) {
 				const n = norm(l.text);

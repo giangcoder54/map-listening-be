@@ -65,10 +65,10 @@ export async function buildDictation(db: any, userIds: string[], n = COIN.coop.p
 		 where r.created_at > now() - interval '30 days' and r.id in (select room_id from coop_members where user_id = any(?::uuid[])) limit 600`, [userIds]).catch(() => ({ rows: [] }));
 	const exclude: string[] = (seen.rows || []).map((r: any) => r.id).filter(Boolean);
 	const out: DictQ[] = [];
-	const il = await db('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+	const il = await db('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 		.where('l.status', 'published').whereNotNull('sv.youtube_video_id')
 		// a whole video done in parts is not drawn from
-		.whereRaw('not exists (select 1 from il_sentences p where p.lesson_id = l.id and p.part > 1)').whereRaw('s.end_ms - s.start_ms between 1500 and 8000').whereRaw('char_length(s.text) between 15 and 120')
+		.whereRaw('not exists (select 1 from il_sentences_v p where p.lesson_id = l.id and p.part > 1)').whereRaw('s.end_ms - s.start_ms between 1500 and 8000').whereRaw('char_length(s.text) between 15 and 120')
 		.modify((q: any) => { if (exclude.length) q.whereNotIn('s.id', exclude); })
 		.select('s.id', 's.text', 's.start_ms', 's.end_ms', 'sv.youtube_video_id', 'l.id as lesson')
 		.orderByRaw(`(s.traps::text not in ('[]','{}','null')) desc, random()`).limit(40);
@@ -114,10 +114,10 @@ export async function pickLesson(db: any, userIds: string[]): Promise<LessonPick
 	for (const r of await db('user_xp').whereIn('user_id', userIds).select('user_id', 'coins')) purse.set(r.user_id, Number(r.coins) || 0);
 	const seen = new Set(await seenRefs(db, userIds));
 	const done = new Set<string>(await db('il_attempts').whereIn('user_id', userIds).pluck('lesson_id'));
-	const rows = await db('il_lessons as l').join('il_sentences as s', 's.lesson_id', 'l.id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+	const rows = await db('il_lessons as l').join('il_sentences_v as s', 's.lesson_id', 'l.id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 		.where('l.status', 'published').whereNotNull('sv.youtube_video_id')
 		// a whole video done in parts is not drawn from
-		.whereRaw('not exists (select 1 from il_sentences p where p.lesson_id = l.id and p.part > 1)')
+		.whereRaw('not exists (select 1 from il_sentences_v p where p.lesson_id = l.id and p.part > 1)')
 		.select('l.id as lesson', 'l.is_premium', 's.id', 's.text', 's.start_ms', 's.end_ms', 'sv.youtube_video_id').orderBy('s.n');
 	const by = new Map<string, any[]>();
 	for (const r of rows) {
@@ -185,10 +185,10 @@ export async function buildCloze(db: any, userIds: string[], n = COIN.coop.quest
 		 where r.created_at > now() - interval '30 days' and r.id in (select room_id from coop_members where user_id = any(?::uuid[])) limit 800`, [userIds]).catch(() => ({ rows: [] }));
 	const exclude: string[] = (seen.rows || []).map((r: any) => r.id).filter(Boolean);
 	const out: ClozeQ[] = [];
-	const il = await db('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+	const il = await db('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 		.where('l.status', 'published').whereNotNull('sv.youtube_video_id')
 		// a whole video done in parts is not drawn from
-		.whereRaw('not exists (select 1 from il_sentences p where p.lesson_id = l.id and p.part > 1)').whereRaw('s.end_ms - s.start_ms between 1500 and 9000').whereRaw('char_length(s.text) between 15 and 140')
+		.whereRaw('not exists (select 1 from il_sentences_v p where p.lesson_id = l.id and p.part > 1)').whereRaw('s.end_ms - s.start_ms between 1500 and 9000').whereRaw('char_length(s.text) between 15 and 140')
 		.whereRaw(`s.traps::text not in ('[]','{}','null')`)
 		.modify((q: any) => { if (exclude.length) q.whereNotIn('s.id', exclude); })
 		.select('s.id', 's.text', 's.traps', 's.start_ms', 's.end_ms', 'sv.youtube_video_id', 'l.id as lesson').orderByRaw('random()').limit(80);

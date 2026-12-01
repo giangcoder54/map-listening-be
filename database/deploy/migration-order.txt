@@ -10,3 +10,16 @@
 2027-01-05_coop_voice_limit.sql
 2027-01-05_match_misses.sql
 2027-01-06_coop_intensive.sql
+2027-01-08_shared_lines.sql
+2027-01-09_shared_lines_el.sql
+2027-01-10_shared_subs.sql
+2027-01-11_shared_lines_cuts.sql
+2027-01-12_shared_lines_ids.sql
+2027-01-13_query_stats.sql
+2027-01-14_lesson_plays.sql
+2027-01-15_word_clip_picks.sql
+2027-01-16_dashboard_stats.sql
+2027-01-17_rate_hits.sql
+2027-01-18_lesson_starts.sql
+2027-01-19_il_clip_picks.sql
+2027-01-20_burned_subs.sql

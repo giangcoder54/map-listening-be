@@ -47,7 +47,7 @@ export function registerOpsRoutes(router: any, context: any) {
 
 	router.post('/client-errors', async (req: any, res: any) => {
 		// 30 reports per 10 minutes per IP: a bot cannot use up the hourly Telegram quota alone
-		if (isLimited('client-errors', clientIp(req), 30, 600000)) return res.status(204).end();
+		if (await isLimited(database, 'client-errors', clientIp(req), 30, 600000)) return res.status(204).end();
 		const body = req.body || {};
 		const message = str(body.message, 500);
 		if (!message) return res.status(204).end();
@@ -75,7 +75,7 @@ export function registerOpsRoutes(router: any, context: any) {
 			return res.status(400).json({ success: false, code: 'INVALID', message: 'Enter your email and a message.' });
 		}
 		// Contact form: 3 messages per 10 minutes per IP
-		if (isLimited('support', clientIp(req), 3, 600000)) return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', message: 'Please try again in a few minutes.' });
+		if (await isLimited(database, 'support', clientIp(req), 3, 600000)) return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', message: 'Please try again in a few minutes.' });
 		if (!(await verifyTurnstile(body.turnstile_token, clientIp(req), logger))) {
 			return res.status(400).json({ success: false, code: 'CAPTCHA_FAILED', message: 'Captcha check failed' });
 		}

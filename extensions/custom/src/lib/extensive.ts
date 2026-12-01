@@ -64,7 +64,7 @@ export async function moveAfter(trx: any, userId: string, level: number, attempt
 
 export const thumbOf = (r: { thumbnail_url?: string | null; youtube_video_id: string }) => r.thumbnail_url || `https://i.ytimg.com/vi/${r.youtube_video_id}/hqdefault.jpg`;
 
-/** Learner language of the base columns; other languages come from el_translations / el_line_subs */
+/** Learner language of the base columns; other languages come from el_translations (subtitles: video_line_translations) */
 export const BASE_LANG = 'vi-VN';
 export const langOf = (v: unknown) => (/^[a-z]{2}-[A-Z]{2}$/.test(String(v || '')) ? String(v) : BASE_LANG);
 

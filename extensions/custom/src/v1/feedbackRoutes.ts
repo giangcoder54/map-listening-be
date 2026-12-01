@@ -415,7 +415,7 @@ export function registerFeedbackRoutes(router: any, context: any) {
 		// Real name and photo from the profile: only for a signed-in writer who ticked the box
 		const showProfile = !!userId && body.consent === true;
 		// 3 per hour per IP, however many accounts or browsers
-		if (isLimited('testimonial', clientIp(req), 3, 3600000)) return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', message: 'Please try again later.' });
+		if (await isLimited(database, 'testimonial', clientIp(req), 3, 3600000)) return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', message: 'Please try again later.' });
 		// Guests prove they are people; signed-in learners are already known
 		if (!userId && !(await verifyTurnstile(body.turnstile_token, clientIp(req), logger))) {
 			return res.status(400).json({ success: false, code: 'CAPTCHA_FAILED', message: 'Captcha check failed' });

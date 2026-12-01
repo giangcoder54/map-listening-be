@@ -17,10 +17,12 @@
  */
 import { wordKey } from '../lib/dict';
 import { EFFECTIVE } from '../lib/videoTags';
-import { BASE_LANG, linesIn, thumbOf } from '../lib/extensive';
+import { BASE_LANG, thumbOf } from '../lib/extensive';
+import { linesOf, putSub, subsOfLines, usedIn } from '../lib/lines';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { otherLangs, readTr, writeTr, type TrRow } from '../lib/adminTr';
+import { heavy } from '../lib/heavy';
 
 const STATUSES = ['draft', 'published', 'hidden'];
 const KINDS = ['gist', 'detail', 'why', 'attitude'];
@@ -35,6 +37,7 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		try {
 			return await handler(req, res);
 		} catch (error: any) {
+			if (error?.status === 503) return res.status(503).json({ success: false, message: error.message });
 			logger?.error?.(`[admin-extensive] ${req.method} ${req.path} failed: ${String(error)}`);
 			return res.status(500).json({ success: false, message: 'Server error' });
 		}
@@ -51,15 +54,26 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		if (level) { where.push('l.level = ?'); params.push(level); }
 		if (req.query?.topic) { where.push('l.topic = ?'); params.push(String(req.query.topic)); }
 		if (req.query?.q) { where.push('(l.title ILIKE ? OR sv.title ILIKE ? OR sv.channel_name ILIKE ?)'); const q = `%${String(req.query.q).trim()}%`; params.push(q, q, q); }
-		const { rows } = await database.raw(`
+		const order = req.query?.sort === 'level' ? 'l.level, l.sort, l.date_created' : 'l.date_created DESC, l.title';
+		// One run per page of the list, stopped when too slow (lib/heavy.ts); nothing is kept, so an edit shows at once.
+		// The page's rows are picked first, so the numbers are counted for those lessons only.
+		const { rows } = await heavy(database, `el-list:${JSON.stringify(req.query ?? {})}`, (db) => db.raw(`
+			WITH l AS MATERIALIZED (
+				SELECT l.id, l.short_id, l.title, l.level, l.topic, l.status, l.is_premium, l.start_ms, l.end_ms, l.date_updated,
+					sv.title AS video_title, sv.channel_name, sv.youtube_video_id, sv.thumbnail_url,
+					l.sort, l.date_created, count(*) OVER()::int AS full_count
+				FROM el_lessons l
+				JOIN source_videos sv ON sv.id = l.source_video_id
+				WHERE ${where.join(' AND ')}
+				ORDER BY ${order}
+				LIMIT ${limit} OFFSET ${(page - 1) * limit}
+			)
 			SELECT l.id, l.short_id, l.title, l.level, l.topic, l.status, l.is_premium, l.start_ms, l.end_ms, l.date_updated,
-				sv.title AS video_title, sv.channel_name, sv.youtube_video_id, sv.thumbnail_url,
+				l.video_title, l.channel_name, l.youtube_video_id, l.thumbnail_url,
 				(SELECT count(*)::int FROM el_segments s WHERE s.lesson_id = l.id) AS parts,
 				(SELECT count(*)::int FROM el_questions q WHERE q.lesson_id = l.id) AS questions,
-				st.plays, st.ratio, st.subs, st.little,
-				count(*) OVER()::int AS full_count
-			FROM el_lessons l
-			JOIN source_videos sv ON sv.id = l.source_video_id
+				st.plays, st.ratio, st.subs, st.little, l.full_count
+			FROM l
 			LEFT JOIN LATERAL (
 				SELECT count(*)::int AS plays,
 					round(avg(CASE WHEN a.total > 0 THEN a.right_count::numeric / a.total END), 2) AS ratio,
@@ -67,9 +81,7 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 					count(*) FILTER (WHERE a.self_rating = 'little')::int AS little
 				FROM el_attempts a WHERE a.lesson_id = l.id AND a.finished_at IS NOT NULL
 			) st ON true
-			WHERE ${where.join(' AND ')}
-			ORDER BY ${req.query?.sort === 'level' ? 'l.level, l.sort, l.date_created' : 'l.date_created DESC, l.title'}
-			LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params);
+			ORDER BY ${order}`, params)) as any;
 		return res.json({ success: true, data: { items: rows.map((r: any) => ({ ...r, thumbnail: thumbOf(r), full_count: undefined })), total: rows[0]?.full_count || 0, page, limit } });
 	}));
 
@@ -106,22 +118,23 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return bad(res, 'Bad id');
 		const l = await database('el_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.transcript', 'sv.transcript_kind')
+			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.transcript_kind')
 			.where('l.id', id).first();
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
-		const [segments, questions, stats, vocab, notes, subs, spares] = await Promise.all([
+		const [segments, questions, stats, vocab, notes, spares] = await Promise.all([
 			database('el_segments').where('lesson_id', id).orderBy('n'),
 			database('el_questions').where('lesson_id', id).orderBy('n'),
 			database.raw(`SELECT k AS question_id, count(*)::int AS n, count(*) FILTER (WHERE (v->>'right')::boolean)::int AS right
 				FROM el_attempts a, jsonb_each(a.answers) e(k, v) WHERE a.lesson_id = ? GROUP BY k`, [id]),
 			database('el_vocab').where('lesson_id', id).orderBy('n'),
 			database('el_notes').where('lesson_id', id).orderBy('n'),
-			database('el_line_subs').select('start_ms', 'text').where({ lesson_id: id, lang: BASE_LANG }),
 			database('el_spare_questions').where('lesson_id', id).orderBy('n'),
 		]);
 		const statOf = new Map(stats.rows.map((s: any) => [s.question_id, { n: s.n, right: s.right }]));
 		const q = (x: any) => ({ ...x, stats: statOf.get(x.id) || { n: 0, right: 0 } });
-		const { transcript, ...rest } = l;
+		const rest = l;
+		const all = await linesOf(database, l.source_video_id);
+		const [subOf, used] = await Promise.all([subsOfLines(database, all.map((c) => c.id), BASE_LANG, { stale: true }), usedIn(database, all.filter((c) => c.start < l.end_ms && c.end > l.start_ms).map((c) => c.id))]);
 		return res.json({ success: true, data: {
 			...rest,
 			segments: segments.map((s: any) => ({ ...s, questions: questions.filter((x: any) => x.segment_id === s.id).map(q) })),
@@ -131,7 +144,8 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			vocab: vocab.map((v: any) => ({ id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, meaning: v.meaning, at_start: v.at_start, at_end: v.at_end })),
 			notes: notes.map((n: any) => ({ id: n.id, term: n.term, forms: n.forms || [], kind: n.kind, explain: n.explain, extra: n.extra, before: !!n.before })),
 			// The whole video, so the range can be moved; `tr` is the Vietnamese subtitle
-			lines: (() => { const m = new Map<number, string>(subs.map((r: any) => [r.start_ms, r.text])); return linesIn(transcript, 0, Number.MAX_SAFE_INTEGER).map((c) => ({ ...c, tr: m.get(c.start) ?? '' })); })(),
+			// `id` is the shared line (edited through PUT /admin/lines/:id); `shared` = also in an Intensive lesson
+			lines: all.map((c) => ({ ...c, tr: subOf.get(c.id)?.text ?? '', tr_stale: !!subOf.get(c.id)?.stale, shared: (used.get(c.id) || []).some((u) => u.kind === 'intensive') })),
 		} });
 	}));
 
@@ -213,8 +227,17 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			if (vocab.length) await trx('el_vocab').insert(vocab.map((v: any, i: number) => ({ ...v, lesson_id: id, n: i + 1 })));
 			await trx('el_notes').where('lesson_id', id).delete();
 			if (notes.length) await trx('el_notes').insert(notes.map((n: any, i: number) => ({ ...n, lesson_id: id, n: i + 1 })));
-			await trx('el_line_subs').where({ lesson_id: id, lang: BASE_LANG }).delete();
-			if (subs.length) await trx('el_line_subs').insert(subs.map(([start_ms, text]) => ({ lesson_id: id, lang: BASE_LANG, start_ms, text })));
+			// Subtitles belong to the video's lines (sent by start time, every line that has one): only what changed is written,
+			// as a person's translation; a line sent without one loses it. A stale one sent back unchanged stays stale.
+			if (b.subs && typeof b.subs === 'object') {
+				const lines = (await linesOf(trx, old.source_video_id)).filter((c) => c.id);
+				const have = await subsOfLines(trx, lines.map((c) => c.id), BASE_LANG, { stale: true });
+				const given = new Map<number, string>(subs);
+				for (const c of lines) {
+					const next = given.get(c.start) ?? '';
+					if (next !== (have.get(c.id)?.text ?? '')) await putSub(trx, c.id, BASE_LANG, next);
+				}
+			}
 			await trx('el_lessons').where('id', id).update({
 				title: String(b.title || old.title).trim().slice(0, 200), level, topic: b.topic || null,
 				start_ms: segs[0]!.start_ms, end_ms: segs[segs.length - 1]!.end_ms, listen_for: listenFor, intro: b.intro ? String(b.intro).slice(0, 500) : null,

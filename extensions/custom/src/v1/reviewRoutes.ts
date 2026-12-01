@@ -143,7 +143,7 @@ export function registerReviewRoutes(router: any, context: any) {
 			pool = all.filter((x) => x.startsWith(w.slice(0, len)) && Math.abs(x.length - w.length) <= 2 && !skip(x));
 		}
 		if (pool.length < n) {
-			const rows = await database('il_sentences').select('text').orderByRaw('random()').limit(60);
+			const rows = await database('il_sentences_v').select('text').orderByRaw('random()').limit(60);
 			pool = [...new Set<string>(rows.flatMap((r: any) => tokens(r.text)).filter((x: string) => /^[a-z]{3,}$/.test(x) && !skip(x) && Math.abs(x.length - w.length) <= 2))];
 		}
 		// Near in spelling first; among the near ones, a few at random so the same two are not always offered
@@ -212,7 +212,7 @@ export function registerReviewRoutes(router: any, context: any) {
 			return { ...shown, mode: 'type', prompt: 'phrase' };
 		}
 		if (kind === 'sentence') {
-			const s = await database('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+			const s = await database('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 				.select('s.text', 's.start_ms', 's.end_ms', 'sv.youtube_video_id as video_id').where('s.id', r.sentence_id).first();
 			if (!s) return null;
 			const clip = { video_id: s.video_id, start: s.start_ms, end: s.end_ms };
@@ -247,7 +247,7 @@ export function registerReviewRoutes(router: any, context: any) {
 			return { ...base2, mode: 'choose', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}), options: shuffle([r.shown, ...wrong]), token: tag(id, r.shown) };
 		}
 		// pattern / pair / spell: the sentence the learner missed it in
-		const sentence = r.sentence_id ? await database('il_sentences').select('text').where('id', r.sentence_id).first() : null;
+		const sentence = r.sentence_id ? await database('il_sentences_v').select('text').where('id', r.sentence_id).first() : null;
 		const own = r.video_id && r.start_ms != null ? { video_id: r.video_id, start: r.start_ms, end: r.end_ms ?? r.start_ms + 3000, text: sentence?.text || '' } : null;
 		if (kind === 'pair') {
 			const [a, b] = (Array.isArray(r.options) ? r.options : []).map(String);
@@ -394,7 +394,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		const choice = clean(req.body?.choice, 300);
 		const typedRaw = clean(req.body?.typed, 300);
 		const typed = tokens(typedRaw);
-		const sentenceRow = kind === 'sentence' ? await database('il_sentences').select('text', 'sub').where('id', r.sentence_id).first() : null;
+		const sentenceRow = kind === 'sentence' ? await database('il_sentences_v').select('text', 'sub').where('id', r.sentence_id).first() : null;
 		const sameAll = (want: string[], opts: { exact?: boolean } = {}) => want.length === typed.length && want.every((w, k) => {
 			const s = sameWord(w, typed[k]!);
 			return opts.exact ? s === 'ok' : !!s;
@@ -449,7 +449,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		else if (kind === 'sentence') {
 			reveal = { shown: sentenceRow?.text, sub: sentenceRow?.sub, answers: [sentenceRow?.text], ...(marked ? { words: marked.words } : {}) };
 		} else {
-			const s = r.sentence_id ? await database('il_sentences').select('text', 'sub').where('id', r.sentence_id).first() : null;
+			const s = r.sentence_id ? await database('il_sentences_v').select('text', 'sub').where('id', r.sentence_id).first() : null;
 			reveal = { shown: r.shown, real: r.real && kind !== 'pair' ? r.real : null, note: r.note, skill: r.skill, text: s?.text, sub: s?.sub };
 		}
 		const days = Math.max(0, Math.round((new Date(next.due).getTime() - Date.now()) / 86400000));
@@ -482,7 +482,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		const a = await database('il_attempts').where({ id: aid, user_id: userId }).first();
 		if (!a) return res.status(404).json({ success: false, message: 'Not found' });
 		const lessonRow = await database('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id').select('sv.youtube_video_id as video_id').where('l.id', a.lesson_id).first();
-		const sentences = await database('il_sentences').where('lesson_id', a.lesson_id);
+		const sentences = await database('il_sentences_v').where('lesson_id', a.lesson_id);
 		const here = new Set(sentences.map((s: any) => s.id));
 		const items = (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 80);
 		const only = Array.isArray(req.body?.only) ? new Set(req.body.only.map(Number)) : null;

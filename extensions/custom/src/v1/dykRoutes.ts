@@ -25,7 +25,7 @@ export function registerDykRoutes(router: any, context: any) {
 	const { database, logger } = context;
 
 	const pathOf = (c: any) =>
-		c.kind === 'el' ? `/listening-lab/extensive/${c.lesson_key}` : c.kind === 'il' ? `/listening-lab/intensive/${c.lesson_key}` : `/skill/${c.lesson_key}`;
+		c.kind === 'el' ? `/listening-lab/extensive/${c.lesson_key}` : c.kind === 'il' ? `/listening-lab/intensive/${c.lesson_key}` : `/listening-lab/skill/${c.lesson_key}`;
 
 	const LESSON_OK = `(
 		c.kind = 'cs'

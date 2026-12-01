@@ -48,9 +48,21 @@ export const normalizeAnswer = (text: string) =>
 
 const periodStart = (unit: 'week' | 'month') => `date_trunc('${unit}', now() AT TIME ZONE '${TZ}')::date`;
 
-/** Ranked learners of a period, kept 2 minutes: the board is read far more than it changes */
+/**
+ * The public board of a period, with the learners' names, built once and kept 2 minutes: it is read far more than it
+ * changes, and reading every learner's row on each visit cost more than ranking them. The learner who asks is read
+ * fresh and put in their place.
+ */
 const LEADERBOARD_TTL_MS = 120_000;
-const leaderboardCache = new Map<string, { at: number; rows: { user_id: string; xp: number; seconds: number }[] }>();
+type Ranked = { user_id: string; xp: number; seconds: number; u?: any };
+const leaderboardCache = new Map<string, { at: number; rows: Promise<Ranked[]> }>();
+const BOARD_USER = ['id', 'first_name', 'last_name', 'avatar', 'avatar_url', 'leaderboard_hidden', 'status'];
+/** How many rows (sorted, most XP first) have more than `xp`, or at least `xp` with `orEqual` */
+const countAbove = (rows: Ranked[], xp: number, orEqual = false) => {
+	let lo = 0, hi = rows.length;
+	while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid]!.xp > xp || (orEqual && rows[mid]!.xp === xp)) lo = mid + 1; else hi = mid; }
+	return lo;
+};
 
 /** First name + initial of the last name: what other learners see */
 /** Name on the leaderboard: first and last name in full ("Giang Nguyễn Thế Trường") */
@@ -191,6 +203,8 @@ export function registerEngagementRoutes(router: any, context: any) {
 		if (!Object.keys(patch).length && !goals) return res.status(400).json({ success: false, message: 'Nothing to update' });
 		try {
 			if (Object.keys(patch).length) await database('directus_users').where('id', userId).update(patch);
+			// Hiding from the board (or coming back) shows at once, not when the board is next built
+			if (patch.leaderboard_hidden !== undefined) leaderboardCache.clear();
 			// The site reads learning_goals from users/me, which Directus caches: write it through
 			// the users service so that cache is cleared (a plain update leaves the old answer there)
 			if (goals) {
@@ -213,7 +227,17 @@ export function registerEngagementRoutes(router: any, context: any) {
 		// scope=friends: only the learners who added each other (v1/friendsRoutes.ts), and the learner
 		const friendsOnly = req.query.scope === 'friends' && !!userId;
 		try {
-			let ranked: { user_id: string; xp: number; seconds: number }[];
+			const usersOf = async (list: Ranked[]) => {
+				const ids = list.map((r) => r.user_id);
+				const users = ids.length ? await database('directus_users').select(BOARD_USER).whereIn('id', ids) : [];
+				const byId = new Map(users.map((u: any) => [u.id, u]));
+				return list.map((r) => ({ ...r, u: byId.get(r.user_id) as any }));
+			};
+			// Hiding is from the public board: a friend you added yourself stays on your private one, and you see yourself
+			const shown = (r: Ranked) => r.u && r.u.status === 'active' && (friendsOnly || !r.u.leaderboard_hidden || r.user_id === userId);
+			const toNumbers = (r: any): Ranked => ({ user_id: r.user_id, xp: Number(r.xp) || 0, seconds: Number(r.seconds) || 0 });
+			/** Everyone on this board, in order */
+			let board: Ranked[];
 			if (friendsOnly) {
 				const sums = await database.raw(`
 					WITH ids AS (SELECT friend_id AS id FROM user_friends WHERE user_id = ? UNION SELECT ?::uuid)
@@ -225,73 +249,71 @@ export function registerEngagementRoutes(router: any, context: any) {
 						WHERE day >= ${periodStart(unit)} AND user_id IN (SELECT id FROM ids) GROUP BY user_id) s ON s.user_id = i.id
 					ORDER BY xp DESC, seconds DESC
 				`, [userId, userId]);
-				ranked = (sums.rows || []).map((r: any) => ({ user_id: r.user_id, xp: Number(r.xp) || 0, seconds: Number(r.seconds) || 0 }));
+				board = (await usersOf((sums.rows || []).map(toNumbers))).filter(shown);
 			} else {
 				let cached = leaderboardCache.get(unit);
 				if (!cached || Date.now() - cached.at > LEADERBOARD_TTL_MS) {
-					const sums = await database.raw(`
-						SELECT d.user_id, d.xp, coalesce(s.seconds, 0)::int AS seconds
-						FROM (SELECT user_id, sum(xp)::int AS xp FROM user_daily_stats
-							WHERE day >= ${periodStart(unit)} GROUP BY user_id HAVING sum(xp) > 0) d
-						LEFT JOIN (SELECT user_id, sum(seconds)::int AS seconds FROM user_study_time
-							WHERE day >= ${periodStart(unit)} GROUP BY user_id) s ON s.user_id = d.user_id
-						ORDER BY d.xp DESC
-					`);
-					cached = { at: Date.now(), rows: (sums.rows || []).map((r: any) => ({ user_id: r.user_id, xp: Number(r.xp) || 0, seconds: Number(r.seconds) || 0 })) };
+					// The promise is kept, so visitors arriving while it is built wait for the same one
+					const rows = (async () => {
+						const sums = await database.raw(`
+							SELECT d.user_id, d.xp, coalesce(s.seconds, 0)::int AS seconds
+							FROM (SELECT user_id, sum(xp)::int AS xp FROM user_daily_stats
+								WHERE day >= ${periodStart(unit)} GROUP BY user_id HAVING sum(xp) > 0) d
+							LEFT JOIN (SELECT user_id, sum(seconds)::int AS seconds FROM user_study_time
+								WHERE day >= ${periodStart(unit)} GROUP BY user_id) s ON s.user_id = d.user_id
+							ORDER BY d.xp DESC
+						`);
+						return (await usersOf((sums.rows || []).map(toNumbers))).filter((r) => r.u && r.u.status === 'active' && !r.u.leaderboard_hidden);
+					})();
+					cached = { at: Date.now(), rows };
 					leaderboardCache.set(unit, cached);
+					rows.catch(() => leaderboardCache.delete(unit));
 				}
-				ranked = cached.rows;
-				// The learner's own XP fresh (a lesson just finished is not in the 2-minute cache yet)
+				board = await cached.rows;
+				// The learner's own XP fresh (a lesson just finished is not in the 2-minute board yet)
 				if (userId) {
-					const own = await database.raw(`SELECT coalesce(sum(xp), 0)::int AS xp,
-							(SELECT coalesce(sum(seconds), 0)::int FROM user_study_time WHERE user_id = ? AND day >= ${periodStart(unit)}) AS seconds
-						FROM user_daily_stats WHERE user_id = ? AND day >= ${periodStart(unit)}`, [userId, userId]);
-					const xp = Number(own.rows?.[0]?.xp) || 0;
-					ranked = ranked.filter((r) => r.user_id !== userId);
-					if (xp > 0) ranked = [...ranked, { user_id: userId, xp, seconds: Number(own.rows?.[0]?.seconds) || 0 }].sort((a, b) => b.xp - a.xp);
+					const [own, me] = await Promise.all([
+						database.raw(`SELECT coalesce(sum(xp), 0)::int AS xp,
+								(SELECT coalesce(sum(seconds), 0)::int FROM user_study_time WHERE user_id = ? AND day >= ${periodStart(unit)}) AS seconds
+							FROM user_daily_stats WHERE user_id = ? AND day >= ${periodStart(unit)}`, [userId, userId]),
+						database('directus_users').select(BOARD_USER).where('id', userId).first(),
+					]);
+					const mineNow: Ranked = { ...toNumbers({ ...own.rows?.[0], user_id: userId }), u: me };
+					board = board.filter((r) => r.user_id !== userId);
+					if (mineNow.xp > 0 && shown(mineNow)) board.splice(countAbove(board, mineNow.xp, true), 0, mineNow);
 				}
 			}
-			const ids = ranked.map((r: any) => r.user_id);
-			const users = ids.length
-				? await database('directus_users').select('id', 'first_name', 'last_name', 'avatar', 'avatar_url', 'leaderboard_hidden', 'status').whereIn('id', ids)
-				: [];
-			const byId = new Map(users.map((u: any) => [u.id, u]));
-			// Hiding is from the public board: a friend you added yourself stays on your private one
-			const visible = ranked.filter((r: any) => {
-				const u: any = byId.get(r.user_id);
-				return u && u.status === 'active' && (friendsOnly || !u.leaderboard_hidden || r.user_id === userId);
+			// Only the rows that are sent are written out
+			const row = (r: Ranked, i: number) => ({
+				rank: i + 1,
+				name: publicName(r.u.first_name, r.u.last_name),
+				// An uploaded avatar (file id) first, else their Google picture (a link)
+				avatar: r.u.avatar || null,
+				avatar_url: r.u.avatar ? null : r.u.avatar_url || null,
+				xp: r.xp,
+				seconds: r.seconds,
+				me: r.user_id === userId,
+				// A friend's id, to remove them (only on the private board)
+				...(friendsOnly && r.user_id !== userId ? { friend_id: r.user_id } : {}),
 			});
-			const rows = visible.map((r: any, i: number) => {
-				const u: any = byId.get(r.user_id);
-				return {
-					rank: i + 1,
-					name: publicName(u.first_name, u.last_name),
-					// An uploaded avatar (file id) first, else their Google picture (a link)
-					avatar: u.avatar || null,
-					avatar_url: u.avatar ? null : u.avatar_url || null,
-					xp: r.xp,
-					seconds: r.seconds,
-					me: r.user_id === userId,
-					// A friend's id, to remove them (only on the private board)
-					...(friendsOnly && r.user_id !== userId ? { friend_id: r.user_id } : {}),
-				};
-			});
-			const mine = rows.find((r: any) => r.me) || null;
+			const rows = (from: number, to: number) => board.slice(from, to).map((r, i) => row(r, from + i));
+			const at = userId ? board.findIndex((r) => r.user_id === userId) : -1;
+			const mine = at >= 0 ? row(board[at]!, at) : null;
 			/**
 			 * ?gained=N (the end of a lesson): where the learner stood before those N XP (null: not on
 			 * the board yet), and the rows around them now: one above, the ones just passed below
 			 */
 			const gained = Math.max(0, Math.floor(Number(req.query.gained) || 0));
 			let prevRank: number | null | undefined;
-			let around: typeof rows | undefined;
+			let around: ReturnType<typeof rows> | undefined;
 			if (mine && req.query.gained !== undefined) {
 				const before = mine.xp - gained;
-				prevRank = before > 0 ? 1 + rows.filter((r: any) => !r.me && r.xp > before).length : null;
-				const at = mine.rank - 1;
-				around = rows.slice(Math.max(0, at - 1), at + 5);
+				// Others with more than that; the learner is one of the rows counted when N > 0
+				prevRank = before > 0 ? 1 + countAbove(board, before) - (mine.xp > before ? 1 : 0) : null;
+				around = rows(Math.max(0, at - 1), at + 5);
 			}
 			// Near me: three above and three below, for a learner far from the top
-			const near = mine ? rows.slice(Math.max(0, mine.rank - 1 - 3), mine.rank + 3) : [];
+			const near = mine ? rows(Math.max(0, at - 3), at + 4) : [];
 			// The same learner's previous week / month: "more than last time" is the comparison that always makes sense
 			let last: { xp: number; seconds: number } | null = null;
 			if (userId) {
@@ -304,7 +326,7 @@ export function registerEngagementRoutes(router: any, context: any) {
 			const ends = await database.raw(`SELECT (date_trunc('${unit}', now() AT TIME ZONE '${TZ}') + interval '1 ${unit}') AT TIME ZONE '${TZ}' AS ends_at`);
 			return res.json({
 				success: true,
-				data: { period: unit, scope: friendsOnly ? 'friends' : 'all', ends_at: ends.rows?.[0]?.ends_at, top: rows.slice(0, 50), me: mine, near, last, learners: rows.length, prev_rank: prevRank, around },
+				data: { period: unit, scope: friendsOnly ? 'friends' : 'all', ends_at: ends.rows?.[0]?.ends_at, top: rows(0, 50), me: mine, near, last, learners: board.length, prev_rank: prevRank, around },
 			});
 		} catch (error) {
 			return fail(res, 'Load leaderboard', error);

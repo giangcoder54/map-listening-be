@@ -39,6 +39,35 @@ export async function meaningFor(database: Db, word: string, lang: string): Prom
 	return row ? { short: row.short, meaning: row.meaning, pos: row.pos } : null;
 }
 
+/**
+ * The meaning of each word of a list page, in at most three queries however long the page is: the learner's
+ * language from word_meanings (the word, else its base word), else Wiktionary's translation or English gloss.
+ * A word Wiktionary does not have is left out.
+ */
+export async function meaningsOf(database: Db, words: string[], lang: string): Promise<Map<string, string>> {
+	const l = String(lang || 'vi').slice(0, 2).toLowerCase();
+	const out = new Map<string, string>();
+	if (!words.length) return out;
+	const docs: any[] = await database('wiktionary_en').whereIn('w', words).select('w',
+		database.raw('doc->\'tr\'->? AS tr', [l]), database.raw("doc->'senses'->0->>'g' AS gloss"), database.raw("doc->'form_of'->>'lemma' AS lemma"));
+	const bases = docs.map((d) => d.lemma).filter(Boolean).map(String);
+	const own: any[] = await database('word_meanings').select('word', 'meaning').where({ lang: l, ord: 1 }).whereIn('word', [...words, ...bases]);
+	const ownOf = new Map<string, string>(own.map((r) => [r.word, r.meaning]));
+	const rest: any[] = [];
+	for (const d of docs) {
+		const mine = ownOf.has(d.w) ? ownOf.get(d.w) : d.lemma ? ownOf.get(String(d.lemma)) : undefined;
+		const found = mine ?? ((Array.isArray(d.tr) ? d.tr.join(', ') : d.tr) || d.gloss);
+		if (found) out.set(d.w, String(found));
+		else if (d.lemma) rest.push(d);
+	}
+	if (rest.length) {
+		const glosses: any[] = await database('wiktionary_en').whereIn('w', rest.map((d) => String(d.lemma))).select('w', database.raw("doc->'senses'->0->>'g' AS gloss"));
+		const glossOf = new Map<string, string>(glosses.map((r) => [r.w, r.gloss]));
+		for (const d of rest) { const g = glossOf.get(String(d.lemma)); if (g) out.set(d.w, g); }
+	}
+	return out;
+}
+
 const pools = new Map<string, { at: number; rows: string[] }>();
 /** Short meanings of other words of the same language and part of speech: wrong answers of the same kind as the right one. Kept an hour. */
 export async function meaningPool(database: Db, lang: string, pos: string | null): Promise<string[]> {

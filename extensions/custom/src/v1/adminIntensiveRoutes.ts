@@ -18,6 +18,9 @@
  *   PUT    /admin/intensive/chunks/:id   same fields, any of them
  *   DELETE /admin/intensive/chunks/:id   remove one
  *
+ * A key word saved here gets its clips of other videos picked right after (il_clip_picks); GET /:id says per sentence
+ * which key words have none (`no_clip`).
+ *
  * Passages are written by Claude (docs/giao-trinh/tools/il_write.py) as drafts and reviewed here.
  */
 import { tokens } from '../lib/intensive';
@@ -26,6 +29,8 @@ import { thumbOf } from '../lib/extensive';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { otherLangs, readTr, writeTr, type TrRow } from '../lib/adminTr';
+import { LineError, lineWarnings, linesOf, putSub, saveLine, usedIn } from '../lib/lines';
+import { heavy } from '../lib/heavy';
 
 const STATUSES = ['draft', 'published', 'hidden'];
 const KINDS = ['linking', 'confusable', 'imagine'];
@@ -37,10 +42,14 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		try {
 			return await handler(req, res);
 		} catch (error: any) {
+			if (error?.status === 503) return res.status(503).json({ success: false, message: error.message });
 			logger?.error?.(`[admin-intensive] ${req.method} ${req.path} failed: ${String(error)}`);
 			return res.status(500).json({ success: false, message: 'Server error' });
 		}
 	};
+
+	/** Clips of other videos for key words not looked up yet: after the answer, the team does not wait for it */
+	const pickClips = () => { database.raw('SELECT il_clip_picks_rebuild()').catch((e: any) => logger?.error?.(`[key-word-clips] rebuild failed: ${String(e)}`)); };
 
 	/** What stops a passage being published (empty = fine) */
 	const problems = async (l: any, sentences: any[]) => {
@@ -84,22 +93,33 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const level = Number(req.query?.level) || 0;
 		if (level) { where.push('l.level = ?'); params.push(level); }
 		if (req.query?.q) { where.push('(l.title ILIKE ? OR sv.title ILIKE ?)'); const q = `%${String(req.query.q).trim()}%`; params.push(q, q); }
-		const { rows } = await database.raw(`
+		const order = req.query?.sort === 'level' ? 'l.level, l.sort, l.date_created' : 'l.date_created DESC, l.title';
+		// One run per page of the list, stopped when too slow (lib/heavy.ts); nothing is kept, so an edit shows at once.
+		// The page's rows are picked first, so the numbers are counted for those lessons only.
+		const { rows } = await heavy(database, `il-list:${JSON.stringify(req.query ?? {})}`, (db) => db.raw(`
+			WITH l AS MATERIALIZED (
+				SELECT l.id, l.short_id, l.title, l.level, l.focus, l.status, l.is_premium, l.start_ms, l.end_ms, l.date_updated,
+					sv.title AS video_title, sv.channel_name, sv.youtube_video_id, sv.thumbnail_url,
+					l.plays, l.sort, l.date_created, count(*) OVER()::int AS full_count
+				FROM il_lessons l
+				JOIN source_videos sv ON sv.id = l.source_video_id
+				WHERE ${where.join(' AND ')}
+				ORDER BY ${order}
+				LIMIT ${limit} OFFSET ${(page - 1) * limit}
+			)
 			SELECT l.id, l.short_id, l.title, l.level, l.focus, l.status, l.is_premium, l.start_ms, l.end_ms, l.date_updated,
-				sv.title AS video_title, sv.channel_name, sv.youtube_video_id, sv.thumbnail_url,
-				(SELECT count(*)::int FROM il_sentences s WHERE s.lesson_id = l.id) AS sentences,
-				st.plays, st.ratio, count(*) OVER()::int AS full_count
-			FROM il_lessons l
-			JOIN source_videos sv ON sv.id = l.source_video_id
+				l.video_title, l.channel_name, l.youtube_video_id, l.thumbnail_url,
+				(SELECT count(*)::int FROM il_sentences_v s WHERE s.lesson_id = l.id) AS sentences,
+				l.plays, st.ratio, l.full_count
+			FROM l
+			-- OFFSET 0: read the results go by go (index), never the whole results table
 			LEFT JOIN LATERAL (
-				SELECT count(DISTINCT a.id)::int AS plays,
-					round(avg(CASE WHEN r.words_total > 0 THEN r.words_right::numeric / r.words_total END) FILTER (WHERE r.round = 1), 2) AS ratio
-				FROM il_attempts a LEFT JOIN il_results r ON r.attempt_id = a.id
+				SELECT round(avg(r.words_right::numeric / nullif(r.words_total, 0)), 2) AS ratio
+				FROM il_attempts a
+				CROSS JOIN LATERAL (SELECT words_right, words_total FROM il_results WHERE attempt_id = a.id AND round = 1 OFFSET 0) r
 				WHERE a.lesson_id = l.id AND a.finished_at IS NOT NULL
 			) st ON true
-			WHERE ${where.join(' AND ')}
-			ORDER BY ${req.query?.sort === 'level' ? 'l.level, l.sort, l.date_created' : 'l.date_created DESC, l.title'}
-			LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params);
+			ORDER BY ${order}`, params)) as any;
 		return res.json({ success: true, data: { items: rows.map((r: any) => ({ ...r, thumbnail: thumbOf(r), full_count: undefined })), total: rows[0]?.full_count || 0, page, limit } });
 	}));
 
@@ -125,7 +145,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 	router.get('/admin/intensive/issues', staff(async (req, res) => {
 		const status = req.query?.status === 'done' ? 'done' : 'new';
 		const items = await database('il_issues as i').join('il_lessons as l', 'l.id', 'i.lesson_id')
-			.leftJoin('il_sentences as s', function (this: any) { this.on('s.lesson_id', 'i.lesson_id').andOn('s.n', 'i.sentence_n'); })
+			.leftJoin('il_sentences_v as s', function (this: any) { this.on('s.lesson_id', 'i.lesson_id').andOn('s.n', 'i.sentence_n'); })
 			.leftJoin('directus_users as u', 'u.id', 'i.user_id')
 			.select('i.id', 'i.issue', 'i.comment', 'i.typed', 'i.status', 'i.sentence_n', 'i.date_created', 'l.id as lesson_id', 'l.title', 's.text as sentence', 'u.email')
 			.where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
@@ -172,9 +192,16 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const input = String(req.body?.video || '').trim();
 		const yt = /^[\w-]{11}$/.test(input) ? input : input.match(/(?:v=|youtu\.be\/|\/(?:shorts|embed|live)\/)([\w-]{11})/)?.[1];
 		if (!yt) return res.status(422).json({ success: false, message: 'Link YouTube không đúng' });
-		const v = await database('source_videos').select('id', 'title', 'transcript').where('youtube_video_id', yt).first();
+		const v = await database('source_videos').select('id', 'title').where('youtube_video_id', yt).first();
 		if (!v) return res.status(404).json({ success: false, message: 'Video chưa có trong thư viện' });
-		const cut = withParts(sentencesOf(Array.isArray(v.transcript) ? v.transcript : []));
+		// The video's shared lines (copied in from its transcript the first time): one line = one sentence to type, never joined
+		await database.raw('SELECT video_lines_fill(?)', [v.id]);
+		const lines = await linesOf(database, v.id);
+		const kept = sentencesOf(lines, { join: false });
+		const lineAt = new Map(lines.map((c) => [c.start, c.id]));
+		const textAt = new Map(lines.map((c) => [c.start, c.text]));
+		// A line whose text was tidied ([music] taken out) is a new line: the trigger makes it
+		const cut = withParts(kept).map((c) => ({ ...c, line_id: textAt.get(c.start_ms) === c.text ? lineAt.get(c.start_ms) || null : null }));
 		if (cut.length < 10) return res.status(422).json({ success: false, message: 'Video cần ít nhất 10 câu có phụ đề' });
 		if (cut.length > 300) return res.status(422).json({ success: false, message: 'Video quá dài (tối đa 300 câu)' });
 		const id = await database.transaction(async (trx: any) => {
@@ -194,7 +221,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const sid = String(req.params.sid);
 		if (!UUID_RE.test(id) || !UUID_RE.test(sid)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const l = await database('il_lessons').where('id', id).first('status');
-		const s = await database('il_sentences').where({ id: sid, lesson_id: id }).first('n');
+		const s = await database('il_sentences_v').where({ id: sid, lesson_id: id }).first('n');
 		if (!l || !s) return res.status(404).json({ success: false, message: 'Not found' });
 		if (await renumberBlocked(id, l.status)) return res.status(409).json({ success: false, message: 'Chỉ xóa được câu khi bài chưa xuất bản và chưa có lượt học, từ vựng hay bản dịch' });
 		await database.transaction(async (trx: any) => {
@@ -209,9 +236,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const l = await database('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name').where('l.id', id).first();
+			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.has_burned_subs').where('l.id', id).first();
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
-		const sentences = await database('il_sentences').where('lesson_id', id).orderBy('n');
+		const sentences = await database('il_sentences_v').where('lesson_id', id).orderBy('n');
 		const stats = await database.raw(`
 			SELECT r.sentence_id, count(*)::int AS n, round(avg(r.words_right::numeric / NULLIF(r.words_total, 0)), 2) AS ratio
 			FROM il_results r JOIN il_attempts a ON a.id = r.attempt_id
@@ -220,10 +247,21 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			SELECT r.sentence_id, m->>'label' AS label, count(*)::int AS n
 			FROM il_results r JOIN il_attempts a ON a.id = r.attempt_id, jsonb_array_elements(r.labels) m
 			WHERE a.lesson_id = ? AND r.round = 1 GROUP BY 1, 2`, [id]);
+		// The sentences are shared lines of the video: where else each one shows (Extensive, another Intensive lesson)
+		const used = await usedIn(database, sentences.map((s: any) => s.line_id));
+		// Key words no other video says well enough: the "try one word again" drawer has no clip for them
+		const keyOf = (w: string) => w.toLowerCase().replace(/['’]/g, '');
+		const keys = [...new Set<string>(sentences.flatMap((s: any) => (s.key_words || []).map(keyOf)))];
+		const none = new Set<string>(keys.length ? await database('il_clip_words').whereIn('word', keys).where('clips', 0).pluck('word') : []);
 		return res.json({ success: true, data: {
 			...l, problems: await problems(l, sentences),
 			sentences: sentences.map((s: any) => ({
 				...s,
+				// The team sees the subtitle even when the English changed since (learners do not)
+				sub: s.sub_any, sub_stale: !!s.sub_stale,
+				used_in: (used.get(s.line_id) || []).filter((u) => !(u.kind === 'intensive' && u.id === id)),
+				warnings: lineWarnings(s.text, s.start_ms, s.end_ms),
+				no_clip: (s.key_words || []).filter((w: string) => none.has(keyOf(w))),
 				plays: stats.rows.find((x: any) => x.sentence_id === s.id)?.n || 0,
 				ratio: stats.rows.find((x: any) => x.sentence_id === s.id)?.ratio ?? null,
 				labels: Object.fromEntries(labels.rows.filter((x: any) => x.sentence_id === s.id).map((x: any) => [x.label, x.n])),
@@ -241,7 +279,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			round(avg(extract(epoch FROM finished_at - date_created) / 60) FILTER (WHERE finished_at IS NOT NULL)::numeric, 1) AS minutes
 			FROM il_attempts WHERE lesson_id = ?`);
 		const stopped = await one(`SELECT coalesce(m.n, 0)::int AS n, count(*)::int AS c FROM il_attempts a
-			LEFT JOIN LATERAL (SELECT max(s.n) AS n FROM il_results r JOIN il_sentences s ON s.id = r.sentence_id WHERE r.attempt_id = a.id) m ON true
+			LEFT JOIN LATERAL (SELECT max(s.n) AS n FROM il_results r JOIN il_sentences_v s ON s.id = r.sentence_id WHERE r.attempt_id = a.id) m ON true
 			WHERE a.lesson_id = ? AND a.finished_at IS NULL GROUP BY 1 ORDER BY 1`);
 		const ladder = await one(`SELECT r.ladder->>'outcome' AS outcome, count(*)::int AS c FROM il_results r JOIN il_attempts a ON a.id = r.attempt_id
 			WHERE a.lesson_id = ? AND r.ladder IS NOT NULL GROUP BY 1`);
@@ -255,7 +293,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 				SELECT id, user_id, row_number() OVER (PARTITION BY user_id ORDER BY seq) AS first_go, row_number() OVER (PARTITION BY user_id ORDER BY seq DESC) AS last_go, count(*) OVER (PARTITION BY user_id) AS goes
 				FROM il_attempts WHERE lesson_id = ? AND finished_at IS NOT NULL AND user_id IS NOT NULL),
 			miss AS (
-				SELECT a.user_id, a.first_go, a.last_go FROM att a JOIN il_results r ON r.attempt_id = a.id AND r.round = 1 JOIN il_sentences s ON s.id = r.sentence_id, jsonb_array_elements(r.labels) m
+				SELECT a.user_id, a.first_go, a.last_go FROM att a JOIN il_results r ON r.attempt_id = a.id AND r.round = 1 JOIN il_sentences_v s ON s.id = r.sentence_id, jsonb_array_elements(r.labels) m
 				WHERE a.goes >= 2 AND (a.first_go = 1 OR a.last_go = 1) AND replace(lower(m->>'word'), chr(39), '') = ANY(s.key_words))
 			SELECT (SELECT count(DISTINCT user_id) FROM att WHERE goes >= 2)::int AS users,
 				count(*) FILTER (WHERE first_go = 1)::int AS first_missed, count(*) FILTER (WHERE last_go = 1)::int AS last_missed FROM miss`);
@@ -269,7 +307,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const l = await database('il_lessons').where('id', id).first();
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
 		if (status === 'published') {
-			const list = await problems(l, await database('il_sentences').where('lesson_id', id).orderBy('n'));
+			const list = await problems(l, await database('il_sentences_v').where('lesson_id', id).orderBy('n'));
 			if (list.length) return res.status(422).json({ success: false, message: 'Chưa xuất bản được', problems: list });
 		}
 		await database('il_lessons').where('id', id).update({ status, date_updated: database.fn.now() });
@@ -299,7 +337,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (!prompt) return res.status(422).json({ success: false, message: 'Cần câu hỏi' });
 		if (options.length !== 3 || options.some((o: string) => !o)) return res.status(422).json({ success: false, message: 'Cần đúng 3 đáp án' });
 		if (!Number.isInteger(answer) || answer < 0 || answer > 2) return res.status(422).json({ success: false, message: 'Chọn đáp án đúng' });
-		const ns = new Set((await database('il_sentences').where('lesson_id', id).pluck('n')).map(Number));
+		const ns = new Set((await database('il_sentences_v').where('lesson_id', id).pluck('n')).map(Number));
 		const lines = [...new Set((Array.isArray(b.sentences) ? b.sentences : []).map(Number))].filter((n) => ns.has(n)).sort((x, y) => x - y);
 		await database('il_lessons').where('id', id).update({
 			gist_prompt: prompt.slice(0, 400), gist_options: JSON.stringify(options.map((o: string) => o.slice(0, 300))), gist_answer: answer,
@@ -332,6 +370,8 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			topic: text(b.topic, l.topic, 60), note: text(b.note, l.note, 1000), is_premium: b.is_premium === undefined ? l.is_premium : !!b.is_premium,
 			date_updated: database.fn.now(),
 		});
+		// A fact about the video, so every lesson cut from it follows
+		if (b.has_burned_subs !== undefined) await database('source_videos').where('id', l.source_video_id).update({ has_burned_subs: !!b.has_burned_subs });
 		return res.json({ success: true });
 	}));
 
@@ -348,7 +388,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (!tokens(text).length) return res.status(422).json({ success: false, message: 'Câu cần có chữ' });
 		if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 600) return res.status(422).json({ success: false, message: 'Câu dài tối thiểu 0,6 giây' });
 		const after = Math.max(0, Math.floor(Number(b.after) || 0));
-		const prev = after ? await database('il_sentences').where({ lesson_id: id, n: after }).first('part') : null;
+		const prev = after ? await database('il_sentences_v').where({ lesson_id: id, n: after }).first('part') : null;
 		const part = Number.isInteger(Number(b.part)) && Number(b.part) >= 1 ? Number(b.part) : prev?.part || 1;
 		await database.transaction(async (trx: any) => {
 			// From the end, so no two rows share a number on the way
@@ -371,8 +411,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			...(Array.isArray(l.gist_options) ? l.gist_options : []).map((o: string, i: number) => ({ key: `gist_o${i}`, label: `Ý chính · đáp án ${i + 1}`, base: o || '' })),
 			{ key: 'gist_explain', label: 'Ý chính · giải thích', base: l.gist_explain || '' },
 		];
-		for (const s of await database('il_sentences').where('lesson_id', id).orderBy('n')) {
-			rows.push({ key: `s${s.n}:sub`, label: `Câu ${s.n} · phụ đề`, base: s.sub || '' });
+		for (const s of await database('il_sentences_v').where('lesson_id', id).orderBy('n')) {
 			(Array.isArray(s.traps) ? s.traps : []).forEach((t: any, j: number) => {
 				if (t.note) rows.push({ key: `s${s.n}:t${j}:note`, label: `Câu ${s.n} · bẫy “${t.text}” · giải thích`, base: t.note });
 				if (t.real) rows.push({ key: `s${s.n}:t${j}:real`, label: `Câu ${s.n} · bẫy “${t.text}” · nghe như`, base: t.real });
@@ -416,9 +455,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			if (!Number.isFinite(v) || v < 0) return res.status(422).json({ success: false, message: 'Thời gian không hợp lệ' });
 			patch[k] = v;
 		}
-		if (body.sub !== undefined) patch.sub = String(body.sub || '').replace(/\s+/g, ' ').trim().slice(0, 600) || null;
+		const newSub = body.sub === undefined ? undefined : String(body.sub || '').replace(/\s+/g, ' ').trim().slice(0, 600);
 		if (!Object.keys(body).some((k) => ['text', 'start_ms', 'end_ms', 'traps', 'key_words', 'part', 'sub'].includes(k))) return res.status(400).json({ success: false, message: 'Nothing to change' });
-		const s = await database('il_sentences').where({ id: sid, lesson_id: id }).first();
+		const s = await database('il_sentences_v').where({ id: sid, lesson_id: id }).first();
 		if (!s) return res.status(404).json({ success: false, message: 'Not found' });
 		if (body.part !== undefined) {
 			const part = Number(body.part);
@@ -453,9 +492,25 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const start = patch.start_ms ?? s.start_ms;
 		const end = patch.end_ms ?? s.end_ms;
 		if (end - start < 600) return res.status(422).json({ success: false, message: 'Câu quá ngắn (tối thiểu 0,6 giây)' });
-		await database('il_sentences').where('id', sid).update(patch);
+		// Text and time belong to the shared line (saveLine: every lesson showing it gets the change); the rest is this lesson's
+		const { text: newText, start_ms: newStart, end_ms: newEnd, ...own } = patch;
+		let saved: any = null;
+		try {
+			if (Object.keys(own).length) await database('il_sentences').where('id', sid).update(own);
+			if (newText !== undefined || newStart !== undefined || newEnd !== undefined) {
+				if (!s.line_id) await database('il_sentences').where('id', sid).update({ text: newText ?? s.text, start_ms: newStart ?? s.start_ms, end_ms: newEnd ?? s.end_ms });
+				else saved = await saveLine(database, s.line_id, { text: newText, start_ms: newStart, end_ms: newEnd }, { translationsOk: !!body.translations_ok });
+			}
+			// The subtitle is the line's: written only when changed, after the English, so it counts as made from the new text
+			if (newSub !== undefined && s.line_id && newSub !== (s.sub_any ?? '')) await putSub(database, s.line_id, 'vi-VN', newSub);
+		} catch (error) {
+			if (error instanceof LineError) return res.status(error.status).json({ success: false, message: error.message });
+			throw error;
+		}
 		await database('il_lessons').where('id', id).update({ date_updated: database.fn.now() });
-		return res.json({ success: true, data: await database('il_sentences').where('id', sid).first() });
+		if (patch.key_words?.length) pickClips();
+		const row = await database('il_sentences_v').where('id', sid).first();
+		return res.json({ success: true, data: { ...row, sub: row.sub_any, used_in: (saved?.used_in || []).filter((u: any) => !(u.kind === 'intensive' && u.id === id)), warnings: lineWarnings(row.text, row.start_ms, row.end_ms) } });
 	}));
 
 	router.delete('/admin/intensive/:id', staff(async (req, res) => {

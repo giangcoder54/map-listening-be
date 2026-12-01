@@ -82,7 +82,8 @@ export async function clipTranscripts(database: any, clips: { id: string; source
 				this.on('t.line_id', 'v.id').andOn(database.raw('lower(t.languages_code) like ?', [`${lang.toLowerCase()}%`]));
 			})
 			.select('v.source_video_id', 'v.start_ms', 'v.end_ms', 'v.text', 't.text as tr')
-			.whereIn('v.source_video_id', videoIds),
+			.whereIn('v.source_video_id', videoIds)
+			.where('v.kind', 'caption'),
 		database('source_videos').select('id', 'transcript').whereIn('id', videoIds),
 	]);
 	const transcriptOf = new Map<string, Raw[]>();

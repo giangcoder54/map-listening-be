@@ -44,12 +44,23 @@ import { registerReviewRoutes } from './reviewRoutes';
 import { registerInterestRoutes } from './interestRoutes';
 import { registerAdminIntensiveRoutes } from './adminIntensiveRoutes';
 import { registerAdminIlVocabRoutes } from './adminIlVocabRoutes';
+import { registerAdminLinesRoutes } from './adminLinesRoutes';
 import { staffRole } from '../lib/staff';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { verifyTurnstile } from '../lib/turnstile';
 
 
 export default defineEndpoint((router, context) => {
+	// A request over 500 ms is written to the log (first, so every route below is timed). The route's
+	// pattern, not the address: no ids or search words.
+	router.use((req: any, res: any, next: any) => {
+		const start = Date.now();
+		res.on('finish', () => {
+			const ms = Date.now() - start;
+			if (ms > 500) context.logger.warn(`[slow] ${req.method} /v1${req.route?.path ?? ''} ${res.statusCode} ${ms}ms`);
+		});
+		next();
+	});
 	// Chuẩn bị bảng ngay khi Directus load extension
 	ensurePaymentSchema(context.database, context.logger).catch(() => {});
 	ensurePhraseRequestsTable(context.database, context.logger).catch(() => {});
@@ -109,7 +120,7 @@ export default defineEndpoint((router, context) => {
 				return res.status(200).json({ success: true, message: 'User registered successfully' });
 			}
 			// 5 sign-ups per hour per IP (mass account creation)
-			if (isLimited('register', clientIp(req), 5, 3600000)) {
+			if (await isLimited(context.database, 'register', clientIp(req), 5, 3600000)) {
 				return res.status(429).json({ success: false, code: 'TOO_MANY_REQUESTS', error: 'Too many sign-ups. Please try again later.' });
 			}
 			// Cloudflare Turnstile: the token the sign-up form's widget made (skipped when no secret is set)
@@ -354,6 +365,7 @@ export default defineEndpoint((router, context) => {
 	registerInterestRoutes(router, context);
 	registerAdminIntensiveRoutes(router, context);
 	registerAdminIlVocabRoutes(router, context);
+	registerAdminLinesRoutes(router, context);
 
 	// =====================================================================
 	// POST /phrase-requests -> gợi ý cụm từ muốn có bài luyện (phải đăng nhập, không lưu ai gửi)

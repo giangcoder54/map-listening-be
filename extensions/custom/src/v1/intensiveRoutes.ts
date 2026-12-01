@@ -3,15 +3,17 @@
  *
  *   GET  /intensive/home                        passages (paged; level, focus, status todo|done, premium free, sort fit|popular|level; fit, the default, is "For you": my topics and one in four from another topic, lib/recommend.ts, guests send ?topics=a,b), Review cards due, what the learner's misses say
  *   GET  /intensive/lessons/:key                one passage to play: the video, the gist question, the sentences' times (never their text)
- *   POST /intensive/lessons/:key/start          a signed-in learner gets an attempt (guests play without one)
+ *   POST /intensive/lessons/:key/start          a signed-in learner gets an attempt (guests play without one),
+ *                                               or the unfinished one with what was typed (resume); { fresh: true } starts over
  *   POST /intensive/lessons/:key/unlock         buy a premium passage with Kim cương (kept for good; lib/contentUnlocks.ts)
  *   POST /intensive/lessons/:key/gist           { choice, round?: 1|2, attempt_id? } -> saved (never marked: the answer is on the result)
- *   POST /intensive/ladder                      { sentence_id, typed, used, done[], avoid[] } -> the narrowing ladder for a content key word still missed: a clear line with a blank ({ before, after }) and whether its meaning can be asked
+ *   POST /intensive/ladder                      { sentence_id, typed, used, done[], avoid[] } -> the narrowing ladder for a content key word still missed: a clear line with a blank ({ before, after }; none: clip null)
  *   POST /intensive/ladder/clear                { sentence_id, typed, done[], heard } -> heard (typed the missing word)
- *   POST /intensive/ladder/meaning              { sentence_id, typed, choice? } -> options (no choice) or right (choice null = "I don't know": a new word)
+ *   POST /intensive/ladder/know                 { sentence_id, typed, done[], knows? } -> the word (no knows), or the learner's answer saved (known / new) with the meaning of a new word
  *   POST /intensive/ladder/skip                     closed without answering
  *   POST /intensive/lessons/:key/feedback | /diag-vote   the result card (rating 1-3, tags, comment) | a thumb on one diagnosis *   GET  /intensive/lessons/:key/gist-answer    the answer, why, the sentences that hold it, key words by sentence
  *   GET  /intensive/lessons/:key/vocab          the words, phrases and structures worth learning (il_vocab), asked for on the result
+ *   POST /intensive/marks                       { attempt_id, sentence_id, marks: [{ idx, kind, guess? }] } -> the learner's labels on the result
  *   POST /intensive/check                       { sentence_id, typed, round 1|2, listens, reveal?, slow_typed?, attempt_id? } -> the words right and
  *                                               wrong, the sentence, its traps with the real sound; round 1 also gives a first label per miss.
  *                                               reveal: false (round 1) returns only the score, the marks and a hint (the sentence up to the
@@ -31,10 +33,13 @@
  *
  * Guests can play free passages; nothing is saved for them.
  */
+import { clientIp, isLimited } from '../lib/rateLimit';
 import { dueReviews } from '../lib/reviewDue';
+import { subsOfLines } from '../lib/lines';
 import { sameAs } from '../lib/ilParts';
-import { IL, FUNCTION_WORDS, LABELS, diffWords, hintOf, isRight, labelMisses, likelyUnknown, withChunks, rankOf, sameWord, toConfirm, type Heard, sentenceLabel, tokens, type Label, type Trap } from '../lib/intensive';
-import { cleanIpa, meaningFor, meaningPool } from '../lib/meanings';
+import { IL, FUNCTION_WORDS, LABELS, diffWords, hintOf, isRight, labelMisses, likelyUnknown, withChunks, rankOf, sameWord, toConfirm, type Heard, sentenceLabel, tokens, type Label, type Trap, labelCounts } from '../lib/intensive';
+import { ilGoes, sharedCards } from '../lib/lessonCards';
+import { cleanIpa, meaningFor } from '../lib/meanings';
 import { wordKey } from '../lib/dict';
 import { thumbOf } from '../lib/extensive';
 import { TOPIC_JOINS, interestOf, lessonTopicSql, rankAll, topicsParam } from '../lib/recommend';
@@ -75,14 +80,14 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	const findLesson = (key: string) => {
 		if (!UUID_RE.test(key) && !KEY_RE.test(key) && !(key.length <= 120 && SLUG_RE.test(key))) return null;
 		return database('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.thumbnail_url')
+			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.thumbnail_url', 'sv.has_burned_subs')
 			.where((q: any) => (UUID_RE.test(key) ? q.where('l.id', key) : q.where('l.short_id', key).orWhere('l.slug', key))).first();
 	};
 	/** A sentence with its lesson, when the learner may play it: published (or an editor's preview), and open to them.
 	 *  A premium passage locked for them stays closed, unless they already have a go at it (opened while Premium) */
 	const sentenceOf = async (id: string, req: any) => {
 		if (!UUID_RE.test(id)) return null;
-		const s = await database('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id')
+		const s = await database('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id')
 			.select('s.*', 'l.status', 'l.is_premium').where('s.id', id).first();
 		if (!s) return null;
 		if (s.status !== 'published' && !isStaff(req.accountability)) return null;
@@ -103,11 +108,16 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return a && (!lessonId || a.lesson_id === lessonId) ? a : null;
 	};
 	/** Learner text in another language (the base, Vietnamese, is in the base columns): il_translations, keys
-	 *  title | intro | explore | gist_prompt | gist_o<i> | gist_explain | s<n>:t<j>:note | s<n>:t<j>:real | s<n>:sub */
+	 *  title | intro | explore | gist_prompt | gist_o<i> | gist_explain | s<n>:t<j>:note | s<n>:t<j>:real. A sentence's translation is its
+	 *  line's (video_line_translations), added to the map as s<n>:sub */
 	const trOf = async (lessonId: string, lang: string) => {
 		if (lang === 'vi-VN') return null;
-		const rows = await database('il_translations').select('key', 'text').where({ lesson_id: lessonId, lang });
-		return new Map<string, string>(rows.map((r: any) => [r.key, r.text]));
+		const [rows, subs] = await Promise.all([
+			database('il_translations').select('key', 'text').where({ lesson_id: lessonId, lang }).whereRaw("key !~ '^s[0-9]+:sub$'"),
+			database('il_sentences_v as s').join('video_line_translations as t', 't.line_id', 's.line_id')
+				.select('s.n', 't.text').where({ 's.lesson_id': lessonId, 't.languages_code': lang }).whereRaw('t.source_hash = md5(s.text)'),
+		]);
+		return new Map<string, string>([...rows.map((r: any) => [r.key, r.text] as [string, string]), ...subs.map((r: any) => [`s${r.n}:sub`, r.text] as [string, string])]);
 	};
 	const pickOr = (tr: Map<string, string> | null, key: string, base: string | null) => tr?.get(key) ?? base;
 	/** A sentence's traps, with the note and the real-sound text in the learner's language where there is one */
@@ -126,11 +136,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 
 	// What a learner's misses say: a label named only after enough misses over enough passages
 	const mainOf = async (userId: string) => {
-		const { rows } = await database.raw(`
-			SELECT l->>'label' AS label, count(*)::int AS misses, count(DISTINCT a.lesson_id)::int AS lessons
-			FROM il_results r JOIN il_attempts a ON a.id = r.attempt_id, jsonb_array_elements(r.labels) l
-			WHERE a.user_id = ? AND r.round = 1 AND r.date_created > now() - interval '30 days'
-			GROUP BY 1 ORDER BY 2 DESC`, [userId]);
+		const rows: any[] = await labelCounts(database, userId);
 		const main = rows.find((r: any) => r.misses >= IL.mainMisses && r.lessons >= IL.mainLessons) || null;
 		return { counts: rows as { label: Label; misses: number; lessons: number }[], main: main as { label: Label; misses: number; lessons: number } | null };
 	};
@@ -139,8 +145,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	const CARD_SQL = `
 		SELECT l.id, l.short_id, l.slug, COALESCE(tt.text, l.title) AS title, l.level, %TOPIC% AS topic, COALESCE(tn.name, vt.name) AS topic_name, l.focus, l.is_premium, l.start_ms, l.end_ms,
 			sv.youtube_video_id, sv.thumbnail_url, sv.channel_name,
-			(SELECT count(*)::int FROM il_sentences s WHERE s.lesson_id = l.id) AS sentences,
-			(SELECT count(*)::int FROM il_attempts a WHERE a.lesson_id = l.id AND a.finished_at IS NOT NULL) AS plays
+			(SELECT count(*)::int FROM il_sentences_v s WHERE s.lesson_id = l.id) AS sentences,
+			l.plays, l.starts
 			%DONE%
 		FROM il_lessons l
 		JOIN source_videos sv ON sv.id = l.source_video_id
@@ -186,16 +192,26 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		let rows: any[];
 		let total: number;
 		if (sort === 'fit') {
-			// "For you": the whole filtered list ranked (a few hundred cards at most), then the page cut from it
+			// "For you": the whole filtered list ranked, as far as the page asked for. The day's random draw goes row by row,
+			// so the rows come in a fixed order. The cards are shared between visitors, the learner's goes laid over them
+			// (lib/lessonCards.ts), and filtered here as the SQL of the other sorts filters them
 			const picks = topicsParam(req.query?.topics);
 			const interest = await interestOf(database, userId, picks);
-			const all = (await database.raw(`SELECT x.*, (SELECT count(*)::int FROM il_attempts a WHERE a.lesson_id = x.id) AS starts
-				FROM (${cardSql(userId, langOf(req))}${where}) x${outer}`, params)).rows;
+			const lang = langOf(req);
+			const [cards, goes] = await Promise.all([
+				sharedCards(`il:${lang}`, async () => (await database.raw(`SELECT * FROM (${cardSql(null, lang)}) x ORDER BY x.id`)).rows, isStaff(req.accountability)),
+				userId ? ilGoes(database, userId) : null,
+			]);
+			const found = words.length ? new Set(params[params.length - 1] as string[]) : null;
+			const all = cards.filter((r: any) => (!(level >= 1 && level <= 3) || r.level === level) && (!focus || r.focus === focus)
+				&& (String(req.query?.premium) !== 'free' || r.is_premium === false) && (!found || found.has(r.id)))
+				.map((r: any) => ({ ...r, ...goes?.get(r.id) }))
+				.filter((r: any) => (status === 'todo' ? !r.done && !r.open : status === 'done' ? r.done : status === 'doing' ? !r.done && r.open : true));
 			// Easier passages first: Level 1 fits best
-			const ranked = rankAll(all.map((r: any) => ({ ...card(r, acc), starts: r.starts })), interest, (r: any) => 1 - 0.15 * (Number(r.level) - 1),
-				`${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`);
-			total = ranked.length;
-			rows = ranked.slice((page - 1) * limit, page * limit).map(({ starts, ...c }: any) => c);
+			const ranked = rankAll(all.map((r: any) => ({ ...card(r, acc), starts: r.starts, plays: r.plays })), interest, (r: any) => 1 - 0.15 * (Number(r.level) - 1),
+				`${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`, page * limit);
+			total = all.length;
+			rows = ranked.slice((page - 1) * limit, page * limit).map(({ starts, plays, ...c }: any) => c);
 		} else {
 			const res2 = await database.raw(`SELECT *, count(*) OVER()::int AS full_count FROM (${cardSql(userId, langOf(req))}${where}) x${outer}
 				ORDER BY ${order} LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params);
@@ -213,11 +229,11 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
 		const acc = await accessOf(database, userId, 'il', logger, [l.id]);
 		const locked = acc.locked(l) && !req.accountability?.admin;
-		const sentences = locked ? [] : await database('il_sentences').select('id', 'n', 'start_ms', 'end_ms', 'text', 'part').where('lesson_id', l.id).orderBy('n');
+		const sentences = locked ? [] : await database('il_sentences_v').select('id', 'n', 'start_ms', 'end_ms', 'text', 'part').where('lesson_id', l.id).orderBy('n');
 		const same = sameAs(sentences);
-		// A whole video done part by part is picked up where it was left (a passage of one part always starts afresh)
-		const open = userId && sentences.some((s: any) => s.part > 1)
-			? await database('il_attempts as a').join('il_results as r', 'r.attempt_id', 'a.id').where({ 'a.user_id': userId, 'a.lesson_id': l.id }).whereNull('a.finished_at').first('a.id')
+		// An unfinished go with a sentence typed is picked up where it was left
+		const open = userId
+			?await database('il_attempts as a').join('il_results as r', 'r.attempt_id', 'a.id').where({ 'a.user_id': userId, 'a.lesson_id': l.id }).whereNull('a.finished_at').first('a.id')
 			: null;
 		const tr = await trOf(l.id, langOf(req));
 		// The learner's last finished go: the page opens its result instead of a fresh start
@@ -229,10 +245,13 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			// "Khám phá": what the video teaches, shown on the result (not to a learner the passage is locked for)
 			explore: locked ? null : pickOr(tr, 'explore', l.explore ?? null),
 			video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,
+				// Subtitles drawn into the picture: the page covers the video until the words are shown
+				burned_subs: !!l.has_burned_subs,
 			gist: { prompt: pickOr(tr, 'gist_prompt', l.gist_prompt), options: (l.gist_options as string[]).map((o, i) => pickOr(tr, `gist_o${i}`, o)) },
-			// The text of a sentence stays on the server until the learner has typed it
 			// same_as: the first sentence with the same words (a repeated line is typed once)
-			sentences: sentences.map((s: any, i: number) => ({ id: s.id, n: s.n, start: s.start_ms, end: s.end_ms, words: tokens(s.text).length, part: s.part, same_as: same[i] })),
+			// k: the sentence text, base64, so the page checks each try itself (lib/ilGrade.ts, no request per check);
+			// base64 only keeps it off the screen. Only a learner the passage is open to gets it (locked = no sentences)
+			sentences: sentences.map((s: any, i: number) => ({ id: s.id, n: s.n, start: s.start_ms, end: s.end_ms, words: tokens(s.text).length, part: s.part, same_as: same[i], k: Buffer.from(String(s.text), 'utf8').toString('base64') })),
 		} });
 	}));
 
@@ -242,8 +261,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const l = await findLesson(String(req.params.key));
 		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
 		if ((await accessOf(database, userId, 'il', logger, [l.id])).locked(l)) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
-		// A whole video (more than one part) goes on from where it was left, unless the learner asks to start again
-		if (!req.body?.fresh && (await database('il_sentences').where('lesson_id', l.id).where('part', '>', 1).first('id'))) {
+		// An unfinished go goes on from where it was left, unless the learner asks to start again
+		if (!req.body?.fresh) {
 			const a = await database('il_attempts').where({ user_id: userId, lesson_id: l.id }).whereNull('finished_at').orderBy('date_created', 'desc').first();
 			if (a) {
 				const { rows, subs } = await rowsOf(a, langOf(req));
@@ -297,7 +316,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!(await mayRead(req, l.id, !!l.is_premium))) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
 		const tr = await trOf(l.id, langOf(req));
 		const keys: Record<string, string[]> = {};
-		for (const s of await database('il_sentences').select('n', 'key_words').where('lesson_id', l.id)) if (s.key_words?.length) keys[String(s.n)] = s.key_words;
+		for (const s of await database('il_sentences_v').select('n', 'key_words').where('lesson_id', l.id)) if (s.key_words?.length) keys[String(s.n)] = s.key_words;
 		return res.json({ success: true, data: { answer: l.gist_answer, explain: pickOr(tr, 'gist_explain', l.gist_explain), sentences: l.gist_sentences || [], keys } });
 	}));
 
@@ -308,7 +327,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
 		if (!(await mayRead(req, l.id, !!l.is_premium))) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
 		const tr = await trOf(l.id, langOf(req));
-		const items = await database('il_vocab as v').join('il_sentences as s', function (this: any) { this.on('s.lesson_id', 'v.lesson_id').andOn('s.n', 'v.sentence_n'); })
+		const items = await database('il_vocab as v').join('il_sentences_v as s', function (this: any) { this.on('s.lesson_id', 'v.lesson_id').andOn('s.n', 'v.sentence_n'); })
 			.select('v.id', 'v.term', 'v.forms', 'v.kind', 'v.meaning', 's.id as sentence_id', 's.n', 's.text', 's.start_ms', 's.end_ms')
 			.where('v.lesson_id', l.id).orderBy('s.n').orderBy('v.date_created');
 		// A single word also shows how it sounds
@@ -323,8 +342,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	// ── The narrowing ladder (before the answer is shown) ─────────────────────────────
 	// A CONTENT key word (il_sentences.key_words, not a small word like but / not / can't) still missed after the retry at
 	// 0.75x: 1. hear a line of another video where it is said clearly and type the missing word (the line is shown with a
-	// blank: heard = only fast speech hides it); 2. if not, pick its meaning (knows it = knows the spelling, not the sound;
-	// wrong or "I don't know" = a new word). Small key words skip the ladder (their cause is known: they are reduced in fast
+	// blank: heard = only fast speech hides it); 2. if not, the word is shown and the learner says whether they know it
+	// (knows = knows it written, not by ear; not = a new word, with its meaning). Small key words skip the ladder (their cause is known: they are reduced in fast
 	// speech). Stateless: each call sends the sentence, the last typed try, and `done` (words
 	// already diagnosed in this passage, never asked twice).
 	const LADDER_MAX = 2;
@@ -346,13 +365,22 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const w = word.toLowerCase().replace(/[^a-z']/g, '').replace(/'/g, "['’]");
 		const q = indexWord(word);
 		if (!w || !q) return null;
+		const target = keyOf(word);
+		const re = `\\m${w}\\M`;
+		// A key word's lines are picked ahead (il_clip_picks, same rules as below: migration 2027-01-19); no line there =
+		// no video says it well enough. Only a word not looked up yet is searched live.
+		const known = await database('il_clip_words').where('word', target).first('word');
 		// transcript_lines (migration 2026-11-27): the published hand-made lines, kept by trigger; the GIN index finds the word
-		const { rows } = await database.raw(`
+		const { rows } = known ? await database.raw(`
+			SELECT video_id, start_ms AS start, end_ms AS "end", text FROM il_clip_picks
+			WHERE word = ? AND text ~* ? AND video_id <> ? ORDER BY random()`, [target, re, notVideo])
+			: await database.raw(`
 			SELECT video_id, start_ms AS start, end_ms AS "end", text FROM transcript_lines
 			WHERE tsv @@ to_tsquery('simple', ?) AND text ~* ? AND video_id <> ? AND end_ms - start_ms BETWEEN 1200 AND 7000
-			ORDER BY random() LIMIT 60`, [q, `\\m${w}\\M`, notVideo]);
-		const target = keyOf(word);
+			ORDER BY random() LIMIT 60`, [q, re, notVideo]);
+		const spoils = new Set<string>(await database('source_videos').where('has_burned_subs', true).pluck('youtube_video_id'));
 		for (const r of rows) {
+			if (spoils.has(r.video_id)) continue;
 			const text = String(r.text || '').replace(/\s+/g, ' ').trim();
 			if (/[\[\]♪]/.test(text) || avoid.includes(`${r.video_id}:${r.start}`)) continue;
 			const toks = text.split(' ');
@@ -366,11 +394,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return null;
 	};
 	const baseLang = (req: any) => langOf(req).slice(0, 2).toLowerCase();
-	/** The meaning to ask for: only a content word with a meaning in the learner's language */
-	const askableMeaning = async (word: string, req: any) => {
-		if (FUNCTION_WORDS.has(keyOf(word))) return null;
-		return meaningFor(database, keyOf(word), baseLang(req));
-	};
+	/** The word's meaning in the learner's language (none: null) */
+	const meaningOfWord = (word: string, req: any) => meaningFor(database, keyOf(word), baseLang(req));
 	const saveLadder = async (a: any, sentenceId: string, word: string, outcome: string) => {
 		if (!a || a.finished_at) return;
 		await database('il_results').where({ attempt_id: a.id, sentence_id: sentenceId, round: 1 }).update({ ladder: JSON.stringify({ word: keyOf(word), outcome }) });
@@ -389,41 +414,28 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const word = ladderWord(s, clean(req.body?.typed), done);
 		if (!word) return res.json({ success: true, data: { available: false } });
 		const clip = await clozeClip(word, await lessonVideo(s.lesson_id), Array.isArray(req.body?.avoid) ? req.body.avoid.slice(0, 20).map((x: unknown) => clean(x, 60)) : []);
-		const meaning = !!(await askableMeaning(word, req));
-		return res.json({ success: true, data: { available: !!clip || meaning, clip, meaning } });
+		return res.json({ success: true, data: { available: true, clip } });
 	}));
 	router.post('/intensive/ladder/clear', wrap('ladder-clear', async (req, res) => {
 		const s = await sentenceOf(String(req.body?.sentence_id || ''), req);
 		if (!s) return res.status(404).json({ success: false, message: 'Not found' });
 		const word = ladderWord(s, clean(req.body?.typed), wordsArg(req.body?.done));
-		if (!word) return res.json({ success: true, data: { heard: false, next: 'none', word: null } });
-		const a = await ownAttempt(req, s.lesson_id);
+		if (!word) return res.json({ success: true, data: { heard: false, word: null } });
 		const heard = !!sameWord(word, clean(req.body?.heard, 40));
-		if (heard) { await saveLadder(a, s.id, word, 'clear'); return res.json({ success: true, data: { heard: true, next: 'none', word } }); }
-		// Not heard: the meaning is asked for next (a word with no meaning to ask ends the ladder here)
-		if (await askableMeaning(word, req)) return res.json({ success: true, data: { heard: false, next: 'meaning', word: null } });
-		await saveLadder(a, s.id, word, 'unclear');
-		return res.json({ success: true, data: { heard: false, next: 'none', word } });
+		// Not heard: the word is shown and the learner says whether they know it (ladder/know)
+		if (heard) await saveLadder(await ownAttempt(req, s.lesson_id), s.id, word, 'clear');
+		return res.json({ success: true, data: { heard, word } });
 	}));
-	router.post('/intensive/ladder/meaning', wrap('ladder-meaning', async (req, res) => {
+	router.post('/intensive/ladder/know', wrap('ladder-know', async (req, res) => {
 		const s = await sentenceOf(String(req.body?.sentence_id || ''), req);
 		if (!s) return res.status(404).json({ success: false, message: 'Not found' });
 		const word = ladderWord(s, clean(req.body?.typed), wordsArg(req.body?.done));
-		const m = word ? await askableMeaning(word, req) : null;
-		if (!word || !m) return res.json({ success: true, data: { available: false } });
-		const a = await ownAttempt(req, s.lesson_id);
-		const choice = req.body?.choice;
-		if (choice === undefined) {
-			// Three meanings, one right: the others are first senses of other words of the same kind
-			const pool = (await meaningPool(database, baseLang(req), m.pos)).filter((x) => x && x !== m.short);
-			const wrong = [...new Set(pool)].sort(() => Math.random() - 0.5).slice(0, 2);
-			const options = [m.short, ...wrong].sort(() => Math.random() - 0.5);
-			return res.json({ success: true, data: { available: options.length >= 2, word, options } });
-		}
-		// null = "I don't know": the learner says it is a new word
-		const right = choice !== null && String(choice) === m.short;
-		await saveLadder(a, s.id, word, right ? 'known' : 'new');
-		return res.json({ success: true, data: { right, word, meaning: m.short } });
+		const knows = req.body?.knows;
+		if (!word || typeof knows !== 'boolean') return res.json({ success: true, data: { word, meaning: null } });
+		await saveLadder(await ownAttempt(req, s.lesson_id), s.id, word, knows ? 'known' : 'new');
+		// The meaning only for a word they do not know
+		const meaning = knows ? null : (await meaningOfWord(word, req))?.short || null;
+		return res.json({ success: true, data: { word, meaning } });
 	}));
 	/** The learner closed the drawer without answering: kept as skipped (no diagnosis, nothing asked again) */
 	router.post('/intensive/ladder/skip', wrap('ladder-skip', async (req, res) => {
@@ -434,19 +446,30 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return res.json({ success: true });
 	}));
 	// ── Why a learner missed words: the AI's reason per missed word, cached by sentence + typed answer + language ──
-	const explainHits = new Map<string, number[]>();
-	/** At most 40 AI calls per learner (or address) per 10 minutes; a cached answer costs nothing and is never counted */
-	const explainAllowed = (key: string) => {
-		const now = Date.now();
-		const hits = (explainHits.get(key) || []).filter((t) => now - t < 600_000);
-		const ok = hits.length < 40;
-		if (ok) hits.push(now);
-		explainHits.set(key, hits);
-		return ok;
-	};
+	/** The AI is paid for: a few calls per learner (or address) per day in Vietnam time, IL_EXPLAIN_AI_PER_DAY (default 3).
+	 *  One call covers a whole passage; a cached answer costs nothing and is never counted */
+	const AI_PER_DAY = Math.max(0, Number(process.env.IL_EXPLAIN_AI_PER_DAY ?? 3) || 0);
+	const explainAllowed = async (key: string) => !(await isLimited(database, 'il-explain', `${key}:${vnDay()}`, AI_PER_DAY, 86_400_000));
 	/** { sentences: [{ sentence_id, typed (the first try) }], lang } -> { available, results: { <sentence_id>: [{ word, heard, ipa_word, ipa_heard, diff, why }] } }.
 	 *  A whole attempt in one request: the sentences already explained for the same typed answer come from il_explain, and all the
 	 *  others go to the AI together, in ONE call */
+	/** The learner's label for each missed spot of a finished passage (the result's "Từ mới / Nghe sót / Nghe nhầm / Gõ sai").
+	 *  `guess`: the label the page had picked for them (AI or rules), kept to measure how often the guess is right. */
+	router.post('/intensive/marks', wrap('marks', async (req, res) => {
+		const userId = userOf(req);
+		const aid = String(req.body?.attempt_id || '');
+		const sid = String(req.body?.sentence_id || '');
+		if (!userId || !UUID_RE.test(aid) || !UUID_RE.test(sid)) return res.status(400).json({ success: false, message: 'Bad request' });
+		const a = await database('il_attempts').where({ id: aid, user_id: userId }).first('id');
+		if (!a) return res.status(404).json({ success: false, message: 'Not found' });
+		const KINDS = ['new', 'blur', 'other', 'spell'];
+		const marks = (Array.isArray(req.body?.marks) ? req.body.marks : []).slice(0, 40)
+			.map((m: any) => ({ idx: (Array.isArray(m?.idx) ? m.idx : []).map(Number).filter((n: number) => Number.isInteger(n) && n >= 0 && n < 200).slice(0, 12), kind: String(m?.kind), ...(KINDS.includes(String(m?.guess)) ? { guess: String(m.guess) } : {}) }))
+			.filter((m: any) => m.idx.length && KINDS.includes(m.kind));
+		const n = await database('il_results').where({ attempt_id: aid, sentence_id: sid, round: 1 }).update({ marks: JSON.stringify(marks) });
+		return res.json({ success: true, data: { saved: n > 0 } });
+	}));
+
 	router.post('/intensive/explain', wrap('explain', async (req, res) => {
 		// rules: the label the page's check gave each missed word ({ word: label }); only known labels are kept
 		const rulesOf = (v: any): Record<string, string> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).slice(0, 40)
@@ -459,7 +482,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const ids: string[] = [...new Set<string>(list.map((x: { id: string }) => x.id))];
 		const staff = isStaff(req.accountability);
 		const chunks = await chunksOf();
-		const rows = new Map<string, any>((await database('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id')
+		const rows = new Map<string, any>((await database('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id')
 			.select('s.id', 's.text', 's.traps', 's.lesson_id', 'l.status', 'l.is_premium').whereIn('s.id', ids)).filter((r: any) => r.status === 'published' || staff).map((r: any) => [r.id, r]));
 		// Sentences of a passage locked for this learner are left out
 		const open = new Map<string, boolean>();
@@ -485,7 +508,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (todo.length) {
 			// Without the AI (off, or this learner asked too often) the items still carry the IPA; they are not kept, so the AI is tried again
 			// The AI is paid for: it stays off unless the server says so (IL_EXPLAIN_AI=on). Off, the items still carry the IPA, for free
-			const useAi = process.env.IL_EXPLAIN_AI === 'on' && aiConfigured() && explainAllowed(userOf(req) || String(req.ip));
+			const useAi = process.env.IL_EXPLAIN_AI === 'on' && aiConfigured() && await explainAllowed(userOf(req) || clientIp(req));
 			const done = await explainBatch(database, { sentences: todo, lang, useAi, logger });
 			for (const s of todo) {
 				const r = done.get(s.id)!;
@@ -533,14 +556,11 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return res.json({ success: true });
 	}));
 
-	/** A sentence's translation in the learner's language: another language from il_translations ('s<n>:sub'), else the base (il_sentences.sub) */
-	const subOfSentence = async (sentenceId: string, lessonId: string, lang: string): Promise<string | null> => {
-		if (lang !== 'vi-VN') {
-			const row = await database('il_translations').where({ lesson_id: lessonId, lang }).whereRaw(`key = 's' || (SELECT n FROM il_sentences WHERE id = ?)::text || ':sub'`, [sentenceId]).first('text');
-			if (row) return row.text;
-		}
-		const base = await database('il_sentences').where({ id: sentenceId }).first('sub');
-		return base?.sub ?? null;
+	/** A sentence's translation in the learner's language, else the base (il_sentences_v.sub); a stale one is not shown.
+	 *  `s` is the row sentenceOf() read, so Vietnamese needs no second query */
+	const subOfSentence = async (s: { sub: string | null; line_id: string | null }, lang: string): Promise<string | null> => {
+		const other = lang !== 'vi-VN' ? (await subsOfLines(database, [s.line_id], lang)).get(s.line_id as string) : null;
+		return other?.text ?? s.sub ?? null;
 	};
 	router.post('/intensive/check', wrap('check', async (req, res) => {
 		const s = await sentenceOf(String(req.body?.sentence_id || ''), req);
@@ -577,7 +597,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			? await slowOf(req, s, { ...w, typed: req.body?.typed, slow_typed: req.body?.slow_typed }, false) : undefined;
 		return res.json({ success: true, data: {
 			right: d.right, total: d.total, ok: isRight(d), words: d.words, marks: d.marks, tail_gap: d.tailGap, text: s.text, labels,
-			sub: await subOfSentence(s.id, s.lesson_id, langOf(req)),
+			sub: await subOfSentence(s, langOf(req)),
 			traps: round === 1 ? traps : [],
 			slow: slow ? { right: slow.right, total: slow.total, words: slow.words, marks: slow.marks, tail_gap: slow.tailGap } : null,
 			...(slowResult ? { slow_result: slowResult } : {}),
@@ -669,7 +689,19 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const word = String(req.query?.word || '').toLowerCase().replace(/[‘’]/g, "'").trim();
 		if (!/^[a-z][a-z']{1,29}$/.test(word)) return res.status(400).json({ success: false, message: 'Bad word' });
 		const not = String(req.query?.not || '');
+		// A common word: drawn from the lines picked ahead (word_clip_picks), not sorted out of tens of thousands
+		const picked = await database.raw(`
+			SELECT video_id, channel, start_ms AS start, end_ms AS "end", text FROM word_clip_picks
+			WHERE word = ? AND video_id <> ? ORDER BY random() LIMIT 5`, [word, not]);
+		if (picked.rows.length) return res.json({ success: true, data: { word, items: picked.rows } });
 		const re = `\\m${word.replace(/'/g, "['’]")}\\M`;
+		// An Intensive key word: its lines picked ahead, one per channel
+		const key = await database.raw(`
+			SELECT * FROM (
+				SELECT DISTINCT ON (channel) video_id, channel, start_ms AS start, end_ms AS "end", text FROM il_clip_picks
+				WHERE word = ? AND text ~* ? AND video_id <> ? ORDER BY channel, random()
+			) x ORDER BY random() LIMIT 5`, [keyOf(word), re, not]);
+		if (key.rows.length) return res.json({ success: true, data: { word, items: key.rows } });
 		const { rows } = await database.raw(`
 			SELECT * FROM (
 				SELECT DISTINCT ON (sv.channel_name) tl.video_id, sv.channel_name AS channel, tl.start_ms AS start, tl.end_ms AS "end", tl.text
@@ -685,7 +717,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const userId = userOf(req);
 		const a = await ownAttempt(req);
 		if (!userId || !a) return res.status(404).json({ success: false, message: 'Not found' });
-		const rows = await database('il_results as r').join('il_sentences as s', 's.id', 'r.sentence_id')
+		const rows = await database('il_results as r').join('il_sentences_v as s', 's.id', 'r.sentence_id')
 			.select('s.n', 'r.round', 'r.words_right', 'r.words_total', 'r.labels').where('r.attempt_id', a.id).orderBy('s.n');
 		const sentences = new Map<number, { n: number; total: number; r1: number | null; r2: number | null }>();
 		const labels: Record<string, number> = {};
@@ -721,10 +753,10 @@ export function registerIntensiveRoutes(router: any, context: any) {
 				gems = base.added + extra.added;
 			}
 		}
-		// Each sentence's translation: the base (Vietnamese) in il_sentences.sub, another language in il_translations ('s<n>:sub');
-		// a missing one falls back to the base
+		// Each sentence's translation (the line's, video_line_translations): a missing or stale one in the learner's language
+		// falls back to the base
 		const subs: Record<string, string> = {};
-		for (const s of await database('il_sentences').select('n', 'sub').where('lesson_id', a.lesson_id)) if (s.sub) subs[String(s.n)] = s.sub;
+		for (const s of await database('il_sentences_v').select('n', 'sub').where('lesson_id', a.lesson_id)) if (s.sub) subs[String(s.n)] = s.sub;
 		const tr = await trOf(a.lesson_id, langOf(req));
 		if (tr) for (const [k, v] of tr) if (/^s\d+:sub$/.test(k)) subs[k.slice(1, -4)] = v;
 		return res.json({ success: true, data: { gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, sentences: [...sentences.values()], labels, xp, gems, first: firstTime, subs, ...(await mainOf(userId)) } });
@@ -734,7 +766,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	 *  result screen had it (what was typed, the check, the labels, the learner's marks), the time spent, the translations */
 	const rowsOf = async (a: any, lang: string) => {
 		const tr = await trOf(a.lesson_id, lang);
-		const sentences = await database('il_sentences').where('lesson_id', a.lesson_id).orderBy('n');
+		const sentences = await database('il_sentences_v').where('lesson_id', a.lesson_id).orderBy('n');
 		const results = await database('il_results').where({ attempt_id: a.id, round: 1 });
 		const byId = new Map(results.map((r: any) => [r.sentence_id, r]));
 		const subs: Record<string, string> = {};
@@ -743,13 +775,16 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			const sub = pickOr(tr, `s${s.n}:sub`, s.sub ?? null);
 			if (sub) subs[String(s.n)] = sub;
 			if (!r) return null;
-			const d = diffWords(s.text, r.typed);
-			const slow = r.slow_typed ? diffWords(s.text, r.slow_typed) : null;
+			// Checked against the sentence as it was when typed (answer_text), not one edited since
+			const answer: string = r.answer_text || s.text;
+			const d = diffWords(answer, r.typed);
+			const slow = r.slow_typed ? diffWords(answer, r.slow_typed) : null;
+			const traps = trapsOf(s, tr).filter((t: Trap) => answer.toLowerCase().includes(String(t.text || '').toLowerCase()));
 			// Labels saved by /slow carry the skill as an object; the first check's ones only as a slug (dropped)
 			const misses = (r.labels || []).map((m: any) => (m && typeof m.skill === 'string' ? (({ skill, ...x }: any) => x)(m) : m));
 			return {
 				typed: r.typed, slow_typed: r.slow_typed || '', listens: r.listens, marks: r.marks || [], ladder: r.ladder || null,
-				check: { right: d.right, total: d.total, ok: isRight(d), words: d.words, marks: d.marks, tail_gap: d.tailGap, text: s.text, labels: misses, sub, traps: trapsOf(s, tr),
+				check: { right: d.right, total: d.total, ok: isRight(d), words: d.words, marks: d.marks, tail_gap: d.tailGap, text: answer, labels: misses, sub, traps,
 					slow: slow ? { right: slow.right, total: slow.total, words: slow.words, marks: slow.marks, tail_gap: slow.tailGap } : null },
 				slow: d.right < d.total || misses.length ? { misses, label: sentenceLabel(misses), unknown: r.unknown || [], ask: [], confirm: [], slow_right: slow?.right ?? null, slow_total: slow?.total ?? null } : null,
 			};

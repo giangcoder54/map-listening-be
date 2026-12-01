@@ -15,7 +15,7 @@
 import { wordKey } from '../lib/dict';
 import { dueReviews } from '../lib/reviewDue';
 import { UUID_RE } from '../lib/lessons';
-import { cleanIpa, meaningFor } from '../lib/meanings';
+import { cleanIpa, meaningFor, meaningsOf } from '../lib/meanings';
 
 const SOURCES = ['extensive', 'intensive', 'dict'];
 const KNOWN_DAYS = 21;
@@ -73,7 +73,8 @@ export function registerWordsRoutes(router: any, context: any) {
 		else if (filter === 'new') list.whereNull('c.last_review');
 		else if (filter === 'learning') list.whereNotNull('c.last_review').where('c.stability', '<', KNOWN_DAYS);
 		else if (filter === 'known') list.whereNotNull('c.last_review').where('c.stability', '>=', KNOWN_DAYS);
-		const total = Number((await list.clone().clearSelect().count('* as n').first())?.n || 0);
+		// Without a search the number of the list is one of the counts below; with one it is counted on its own
+		const searched = q ? Number((await list.clone().clearSelect().count('* as n').first())?.n || 0) : null;
 		list.orderBy(sort === 'az' ? [{ column: 'w.word' }] : sort === 'due' ? [{ column: 'c.due' }, { column: 'w.word' }] : [{ column: 'w.date_created', order: 'desc' }]);
 		const rows = await list.limit(limit).offset((page - 1) * limit);
 		const c = (await database.raw(`SELECT count(*) FILTER (WHERE c.suspended_at IS NULL)::int AS all,
@@ -83,11 +84,13 @@ export function registerWordsRoutes(router: any, context: any) {
 				count(*) FILTER (WHERE c.suspended_at IS NULL AND c.last_review IS NOT NULL AND c.stability < ?)::int AS learning,
 				count(*) FILTER (WHERE c.suspended_at IS NULL AND c.last_review IS NOT NULL AND c.stability >= ?)::int AS known
 			FROM user_words w LEFT JOIN review_cards c ON c.ref_id = w.id AND c.kind = 'word' WHERE w.user_id = ?`, [KNOWN_DAYS, KNOWN_DAYS, userId])).rows[0];
+		const total = searched ?? Number(c[['archived', 'due', 'new', 'learning', 'known'].includes(filter) ? filter : 'all']);
 		// The button's number is every card due (all kinds), the same as the header's: one review for everything
 		c.due = await dueReviews(database, userId);
 		// The meaning is shown in the learner's language now, not the one it was saved in (the saved text is the last fallback)
 		const l = String(req.query?.lang || 'vi').slice(0, 2).toLowerCase();
-		const items = await Promise.all(rows.map(async (r: any) => ({ ...item(r), meaning: (await fromDict(r.word, l)).meaning || r.meaning })));
+		const meanings = await meaningsOf(database, rows.map((r: any) => r.word), l);
+		const items = rows.map((r: any) => ({ ...item(r), meaning: meanings.get(r.word) || r.meaning }));
 		return res.json({ success: true, data: { items, total, page, limit, counts: c } });
 	}));
 

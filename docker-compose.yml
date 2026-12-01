@@ -19,6 +19,20 @@ services:
     image: postgres:16.2-alpine3.19
     container_name: map-listening-db
     restart: always
+    # Slow queries: logged over 500 ms (without their values), and counted by pg_stat_statements
+    # (database/tools/slow_queries.sql lists the costliest)
+    # Docker gives 64 MB of shared memory: parallel queries and vacuum fail on it once tables grow
+    shm_size: '256mb'
+    command: >-
+      postgres
+      -c shared_preload_libraries=pg_stat_statements
+      -c log_min_duration_statement=500
+      -c log_parameter_max_length=0
+    logging:
+      driver: 'local'
+      options:
+        max-size: '20m'
+        max-file: '5'
     environment:
       - 'POSTGRES_DB=${POSTGRES_DB}'
       - 'POSTGRES_USER=${POSTGRES_USER}'
@@ -81,6 +95,15 @@ services:
       - map-listening-redis
     env_file:
       - .env
+    environment:
+      # Every request used to copy the whole database schema (about a third of the API's CPU). Frozen, all
+      # requests share one read-only copy; a change in Data Model still reloads it.
+      CACHE_SCHEMA_FREEZE_ENABLED: 'true'
+      # More than one API process (PM2_INSTANCES=2 in .env) needs these shared through Redis: the cache (else a
+      # process serves what another already changed) and the lock that runs each scheduled job once.
+      CACHE_STORE: 'redis'
+      SYNCHRONIZATION_STORE: 'redis'
+      PM2_INSTANCES: '${PM2_INSTANCES:-1}'
     networks:
       - map-listening-backend-net
       - map-listening-frontend-net
