@@ -1,0 +1,43 @@
+# Production deploys (guidelingo.com)
+
+**What runs now is not this file: it is https://guidelingo.com/version.json** (web commit, backend commit,
+migrations applied and still pending). This file is the history and the procedure. Newest deploy first.
+
+Each deploy also gets a git tag `prod-YYYY-MM-DD` on the commit that went up, in **both** repos
+(web `MapListeningProject`, backend `map-listening-backend`). What is not on production yet:
+
+```bash
+git log --oneline $(git tag -l 'prod-*' | sort | tail -1)..HEAD
+```
+
+## How to deploy
+
+1. Commit and push both repos. Locally: `bash database/deploy/migrate.sh --dry-run` lists the migrations the deploy will run.
+2. Server: dump the database first, copy it to `D:\backup-server\<date>\db.dump` on the dev machine.
+   `docker exec map-listening-db pg_dump -U postgres -Fc map-listening > ~/backup-$(date +%F).dump`
+3. Backend (`~/root/guidelingo/map-listening-be`):
+   `git pull && bash database/deploy/migrate.sh && cd extensions/custom && npm ci && npm run build && docker restart map-listening-api`
+   (migrate.sh runs only what `schema_migrations` does not have, in the order of `migration-order.txt`, and stops at the first error.)
+4. Content made locally (Extensive / Intensive lessons...): `node database/tools/content_sync.mjs --base <last server dump> --server <fresh dump>`,
+   then run `database/deploy/content-sync.sql` on the server. Skip when no content changed.
+5. Web (`~/root/guidelingo/map-listening`):
+   `git checkout Dockerfile && git pull && GIT_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build`
+6. Check https://guidelingo.com/version.json: both commits are the ones pushed, `migrations.pending` is empty,
+   `api.dirty` is false.
+7. Tag both repos and push the tags: `git tag -a prod-YYYY-MM-DD -m "<one line>" && git push origin prod-YYYY-MM-DD`.
+8. Add an entry below.
+
+## Log
+
+### 2026-12-01
+- Backend `58b7729`, web `554ec03` (both `feature/rule-flow`). Tags `prod-2026-12-01`.
+- Migrations: everything in `migration-order.txt` up to `2027-01-20_burned_subs.sql`.
+- Data: `content-sync.sql` + `content-sync-roar.sql` run.
+- Server dump of that morning: `D:\backup-server\2026-12-01-0718\db.dump` (base of the next content sync).
+- Server `.env` uses LiveKit Cloud (no self-hosted livekit service).
+- 2026-12-03: the local database was replaced by the server dump `D:\backup-server\2026-12-03\db.dump`.
+
+### 2026-11-24
+- Database replaced by local content merged with the real server users. Commits not recorded.
+- Files: `D:\backup-server\2026-11-24-0812\` (server as pulled), `to-upload\db-merged.dump` + `cleanup-test-data.sql` (what went up).
+- The web `Dockerfile` on the server was edited by hand: `git checkout Dockerfile` before every pull.

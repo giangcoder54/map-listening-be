@@ -4,3 +4,6 @@ dist
 
 # Bundled tests (npm run test:xp)
 test/.out/
+
+# Written by scripts/build-info.mjs at build time
+src/generated/

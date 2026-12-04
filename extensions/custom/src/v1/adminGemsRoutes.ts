@@ -6,12 +6,14 @@
  *                                    the numbers and feature switches in force
  *   POST /admin/gems/rollup          re-count coin_daily now (the nightly job does it at 03:00)
  *   POST /admin/gems/mismatches/:id/resolve   mark a mismatch as dealt with (after posting the correcting row)
+ *   PUT  /admin/free-beta            { on: boolean, until: 'YYYY-MM-DD' | null }  every paid lesson open to all
+ *                                    (growth_settings.free_beta, 2027-01-21_free_beta.sql); in force at once
  *
  * Past days come from coin_daily (lib/coinLedger.ts); today is counted live from coin_events.
  * Team and test accounts (directus_users.is_internal) are left out, as in the admin dashboard.
  */
 import { COIN } from '../lib/coins';
-import { gemsFlags } from '../lib/growthConfig';
+import { freeBetaState, gemsFlags, refreshGrowthConfig } from '../lib/growthConfig';
 import { rollupCoinDaily, dayBefore } from '../lib/coinLedger';
 import { vnDay } from '../lib/days';
 
@@ -116,8 +118,23 @@ export function registerAdminGemsRoutes(router: any, context: any) {
 				rolled_up_to: rolledUpTo?.day ? (typeof rolledUpTo.day === 'string' ? rolledUpTo.day.slice(0, 10) : vnDay(new Date(rolledUpTo.day))) : null,
 				numbers: COIN,
 				flags: gemsFlags(),
+				free_beta: freeBetaState(),
 			},
 		});
+	}));
+
+	router.put('/admin/free-beta', admin(async (req, res) => {
+		const on = req.body?.on;
+		const until = req.body?.until ?? null;
+		if (typeof on !== 'boolean') return res.status(400).json({ success: false, message: 'on must be true or false' });
+		if (until !== null && (typeof until !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(until))) {
+			return res.status(400).json({ success: false, message: 'until must be YYYY-MM-DD or null' });
+		}
+		const n = await database('growth_settings').update({ free_beta: on, free_beta_until: until });
+		if (!n) await database('growth_settings').insert({ id: 1, free_beta: on, free_beta_until: until });
+		await refreshGrowthConfig(database, logger);
+		logger?.info?.(`[admin-gems] free beta ${on ? 'on' : 'off'}${until ? ` until ${until}` : ''} by ${req.accountability?.user}`);
+		return res.json({ success: true, data: freeBetaState() });
 	}));
 
 	router.post('/admin/gems/rollup', admin(async (_req, res) => {

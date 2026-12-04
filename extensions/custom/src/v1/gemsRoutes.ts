@@ -9,9 +9,11 @@
  *   share     POST /share   GET /share/:id.png   GET /share/:id   PUT /badges/shown   GET /u/:id
  *   help      GET /help/hints?clip_id=   POST /help/hints   POST /help/hints/:id/use
  *   rooms     GET /rooms   POST /rooms   POST /rooms/:id/join   GET /rooms/:id   POST /rooms/:id/answer
+ *
+ *   GET /free-beta   public: { on, until } while every paid lesson is open to all (lib/growthConfig.ts freeBeta)
  */
 import { COIN, CoinError, walletOf } from '../lib/coins';
-import { gemsOn, siteOrigin, type GemsFeature } from '../lib/growthConfig';
+import { freeBetaState, gemsOn, siteOrigin, type GemsFeature } from '../lib/growthConfig';
 import { BASE_LANG, langOf } from '../lib/extensive';
 import { levelOf } from '../lib/xp';
 import { CardError, answerTruth, cardsState, claimRecovery, drawCard, skipDare } from '../lib/cards';
@@ -68,7 +70,13 @@ export function registerGemsRoutes(router: any, context: any) {
 	/** 'vi-VN', 'en-US': the same code in every translation table */
 	const fullLang = (req: any) => langOf(req.query?.lang ?? req.body?.lang);
 	// ── P2: cards ──────────────────────────────────────────────────────────────────────────────
-	router.get('/cards/today', learner('cards', async (req, res, userId) => {
+	router.get('/free-beta', (_req: any, res: any) => {
+		const s = freeBetaState();
+		res.set('Cache-Control', 'public, max-age=60');
+		return res.json({ success: true, data: { on: s.on, until: s.on ? s.until : null } });
+	});
+
+	router.get('/cards/today',learner('cards', async (req, res, userId) => {
 		return res.json({ success: true, data: { on: true, ...(await cardsState(database, userId, fullLang(req))) } });
 	}, { on: false }));
 

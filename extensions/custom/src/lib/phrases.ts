@@ -15,7 +15,7 @@
  * a day, phraseFreeClips clips per phrase (lib/growthConfig.ts). Reviews are always free.
  */
 import { createEmptyCard, fsrs, generatorParameters, Rating, type Card, type Grade } from 'ts-fsrs';
-import { growthConfig } from './growthConfig';
+import { freeBeta, growthConfig } from './growthConfig';
 import { XP } from './xp';
 
 export const TZ = 'Asia/Ho_Chi_Minh';
@@ -263,7 +263,7 @@ export async function loadPhraseCatalog(req: any, context: any) {
 	 */
 	const isPremiumContent = (p: any) => !!(p.is_premium || typeById.get(p.type_id)?.is_premium || p.freq_tier === 4 || numberOf(p) > cfg.phraseFreePerType);
 	/** Learned phrases stay open (they were open when learned) */
-	const isLocked = (p: any) => !progress.has(p.id) && !bought.has(p.id) && isPremiumContent(p);
+	const isLocked = (p: any) => !progress.has(p.id) && !bought.has(p.id) && isPremiumContent(p) && !freeBeta();
 	const newLimit: number | null = cfg.phraseFreeNewPerDay;
 	/** A new phrase can be started today */
 	const canStartNew = () => newLimit === null || newToday < newLimit;

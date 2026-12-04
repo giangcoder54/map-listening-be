@@ -86,6 +86,29 @@ export const gemsOn = (feature: GemsFeature, accountability: any) => {
 	return flag === 'all' || (flag === 'staff' && isStaff(accountability));
 };
 
+/**
+ * Free beta (growth_settings.free_beta, 2027-01-21_free_beta.sql): every lesson that costs Kim cương is open
+ * to all and opening one charges nothing. Off again by itself after free_beta_until (a Vietnam day), if set.
+ */
+/** free_beta_until as 'YYYY-MM-DD' (node-pg reads a date column as local midnight, so its local parts are the day) */
+const freeBetaUntil = (): string | null => {
+	const v = settings.free_beta_until;
+	if (!v) return null;
+	if (typeof v === 'string') return v.slice(0, 10);
+	const d = new Date(v);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+export const freeBeta = () => {
+	if (settings.free_beta !== true) return false;
+	const until = freeBetaUntil();
+	if (!until) return true;
+	return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date()) <= until;
+};
+
+/** What the free beta switch says now, for the learner pages and the admin */
+export const freeBetaState = () => ({ on: freeBeta(), switched_on: settings.free_beta === true, until: freeBetaUntil() });
+
 /** Site origin for links shown to users (invite link...) */
 export const siteOrigin = () =>
 	(process.env.SITE_URL || process.env.POLAR_SITE_URL || 'https://guidelingo.com').replace(/\/+$/, '');

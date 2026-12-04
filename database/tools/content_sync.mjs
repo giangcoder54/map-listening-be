@@ -148,6 +148,38 @@ end $do$;`)
     and not exists (select 1 from listening_clip_lines c where c.line_id = t.id)
     and not exists (select 1 from video_line_translations v where v.line_id = t.id and v.origin = 'human');`)
 	}
+	// Local wins on the sentence lines of every video local added sentence lines to: the server copy of those
+	// videos was made by the migrations from older data (lessons exported before the lines were cut), so the
+	// same sentences stand there at other moments. Local lines and their translations go up as they are,
+	// server sentences that point at a line local does not have move to the local line at the same moment,
+	// and the server's other sentence lines of those videos go.
+	const videos = [...new Set((lines?.added || []).filter(r => r.kind === 'sentence').map(r => r.source_video_id))]
+	if (videos.length) {
+		const list = videos.map(v => `'${v}'`).join(',')
+		const lineCols = columns(LOCAL, 'video_lines').filter(c => c !== 'date_created')
+		const trCols = columns(LOCAL, 'video_line_translations').filter(c => c !== 'date_created')
+		const localLines = query(LOCAL, `select to_jsonb(t) from video_lines t where kind = 'sentence' and source_video_id in (${list});`).map(l => JSON.parse(l))
+		const localTr = query(LOCAL, `select to_jsonb(t) from video_line_translations t join video_lines l on l.id = t.line_id where l.kind = 'sentence' and l.source_video_id in (${list});`).map(l => JSON.parse(l))
+		const upd = cols => cols.filter(c => c !== 'id').map(c => `"${c}" = excluded."${c}"`).join(', ')
+		out.push(`\n-- local wins: sentence lines of ${videos.length} video(s), ${localLines.length} lines, ${localTr.length} translations`)
+		for (let i = 0; i < localLines.length; i += 500) {
+			out.push(`insert into video_lines (${names(lineCols)}) select ${names(lineCols)} from jsonb_populate_recordset(null::video_lines, ${literal(localLines.slice(i, i + 500))}::jsonb)
+  on conflict (id) do update set ${upd(lineCols)};`)
+		}
+		out.push(`create temp table _keep on commit drop as select id from jsonb_populate_recordset(null::video_lines, ${literal(localLines.map(({ id }) => ({ id })))}::jsonb);`)
+		out.push(`update il_sentences s set line_id = (
+    select k.id from video_lines k join _keep using (id)
+    where k.source_video_id = o.source_video_id and k.kind = 'sentence'
+      and (o.start_ms + o.end_ms) / 2 >= k.start_ms and (o.start_ms + o.end_ms) / 2 < k.end_ms
+    order by k.start_ms limit 1)
+  from video_lines o
+  where o.id = s.line_id and o.kind = 'sentence' and o.source_video_id in (${list}) and o.id not in (select id from _keep);`)
+		out.push(`delete from video_lines where kind = 'sentence' and source_video_id in (${list}) and id not in (select id from _keep);`)
+		for (let i = 0; i < localTr.length; i += 500) {
+			out.push(`insert into video_line_translations (${names(trCols)}) select ${names(trCols)} from jsonb_populate_recordset(null::video_line_translations, ${literal(localTr.slice(i, i + 500))}::jsonb)
+  on conflict (line_id, languages_code) do update set ${upd(trCols)};`)
+		}
+	}
 	out.push('commit;', '')
 	return out.join('\n')
 }
@@ -182,7 +214,7 @@ try {
 	const doubled = overlaps('sync_server').filter(l => !known.has(l.split('|')[0]))
 	if (doubled.length) {
 		console.error(`\nSTOPPED: ${doubled.length} pair(s) of sentence lines would be doubled on the server. ${file} was NOT written.`)
-		for (const l of doubled.slice(0, 20)) console.error('  ' + l.split('|').slice(1).join('  '))
+		for (const l of doubled.slice(0, process.argv.includes('--keep') ? Infinity : 20)) console.error('  ' + l.split('|').slice(1).join('  '))
 		process.exitCode = 1
 	}
 	else {
@@ -191,6 +223,6 @@ try {
 	}
 }
 finally {
-	drop('sync_base')
-	drop('sync_server')
+	// --keep leaves both copies to look into (drop them by hand after)
+	if (!process.argv.includes('--keep')) { drop('sync_base'); drop('sync_server') }
 }

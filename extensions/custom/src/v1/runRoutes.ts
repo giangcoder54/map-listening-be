@@ -37,7 +37,7 @@ import { CHALLENGE, beatsOf, cachedItemStats, challengeItems, lastClosedWeek, lo
 import { unlockBankVideo, unlockChallenge } from '../lib/coins';
 import { BANK, bankFormat, bankPrice, bankWrong, loadBankItems, type BankItem } from '../lib/bank';
 import { STAR_MODES, STAR_PHASES, canAfford, playStar, starCheck, starStakes, starSummary, starsUsed } from '../lib/stars';
-import { gemsOn } from '../lib/growthConfig';
+import { freeBeta, gemsOn } from '../lib/growthConfig';
 import { takeItem, useItem } from '../lib/chests';
 import { onAnswer as cardsOnAnswer } from '../lib/cards';
 import { clipOut, lessonTranslations, readClips, registerLearner, wrongOf } from './lessonRoutes';
@@ -1057,7 +1057,7 @@ export function registerRunRoutes(router: any, context: any) {
 
 	/** One sentence as a card, for this learner */
 	function bankCardOf(it: BankItem, ctx: BankCtx) {
-		const locked = it.is_premium && !ctx.unlocked.has(it.practice_id);
+		const locked = it.is_premium && !ctx.unlocked.has(it.practice_id) && !freeBeta();
 		return {
 			id: it.id, n: it.n,
 			video: { short_id: it.video_short_id, title: it.video_title },

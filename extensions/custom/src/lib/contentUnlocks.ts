@@ -3,6 +3,7 @@
  * it (content_unlocks, lib/coins.ts unlockContent). Free lessons are open to all.
  */
 import { COIN } from './coins';
+import { freeBeta } from './growthConfig';
 
 export type ContentKind = 'el' | 'il';
 
@@ -22,7 +23,7 @@ export async function accessOf(db: any, userId: string | null, kind: ContentKind
 		owned = new Set((await q).map((r: any) => r.lesson_id));
 	}
 	return {
-		locked: (l) => !!l.is_premium && !owned.has(l.id),
+		locked: (l) => !!l.is_premium && !owned.has(l.id) && !freeBeta(),
 		price: COIN.unlockContent[kind] ?? 100,
 	};
 }

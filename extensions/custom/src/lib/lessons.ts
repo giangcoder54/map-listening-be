@@ -11,7 +11,9 @@
  * Premium: a lesson is locked for a free learner when its group, its skill or the lesson
  * itself is premium, unless they bought it with Xu (listening_unlocks, lib/coins.ts).
  * Progress lives in listening_progress (one row per user x lesson).
+ * Free beta (lib/growthConfig.ts freeBeta): nothing is locked.
  */
+import { freeBeta } from './growthConfig';
 
 export type AnswerMode = 'one_answer' | 'per_clip';
 export type StepKey = 'type' | 'voice' | 'challenge' | 'more';
@@ -213,7 +215,7 @@ export async function loadLessonGraph(req: any, context: any) {
 	/** Paid content (costs Kim cương): the lesson, its skill or its group. */
 	const isPremiumContent = (l: LessonRow) => l.is_premium || skillOf(l).is_premium || groupOf(l).is_premium;
 	/** Open: free content, or a lesson bought with Kim cương */
-	const isLocked = (l: LessonRow) => isPremiumContent(l) && !unlocked.has(l.id);
+	const isLocked = (l: LessonRow) => isPremiumContent(l) && !unlocked.has(l.id) && !freeBeta();
 	const numberOf = (l: LessonRow) => (lessonsBySkill.get(l.skill_id) || []).findIndex((x) => x.id === l.id) + 1;
 	/**
 	 * The lessons of a rule open one after the other for a signed-in learner: a lesson opens

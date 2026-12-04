@@ -14,7 +14,7 @@
 import { BASE_LANG, langOf } from '../lib/extensive';
 import { vnDay } from '../lib/xp';
 import { earnCoins } from '../lib/coins';
-import { gemsOn } from '../lib/growthConfig';
+import { freeBeta, gemsOn } from '../lib/growthConfig';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const REPEAT_DAYS = 60;
@@ -27,11 +27,15 @@ export function registerDykRoutes(router: any, context: any) {
 	const pathOf = (c: any) =>
 		c.kind === 'el' ? `/listening-lab/extensive/${c.lesson_key}` : c.kind === 'il' ? `/listening-lab/intensive/${c.lesson_key}` : `/listening-lab/skill/${c.lesson_key}`;
 
-	const LESSON_OK = `(
+	/** A card whose lesson anyone can open (free beta: paid lessons too) */
+	const lessonOk = () => {
+		const free = freeBeta() ? '' : ' AND NOT l.is_premium';
+		return `(
 		c.kind = 'cs'
-		OR (c.kind = 'el' AND EXISTS (SELECT 1 FROM el_lessons l WHERE l.short_id = c.lesson_key AND l.status = 'published' AND NOT l.is_premium))
-		OR (c.kind = 'il' AND EXISTS (SELECT 1 FROM il_lessons l WHERE l.short_id = c.lesson_key AND l.status = 'published' AND NOT l.is_premium))
+		OR (c.kind = 'el' AND EXISTS (SELECT 1 FROM el_lessons l WHERE l.short_id = c.lesson_key AND l.status = 'published'${free}))
+		OR (c.kind = 'il' AND EXISTS (SELECT 1 FROM il_lessons l WHERE l.short_id = c.lesson_key AND l.status = 'published'${free}))
 	)`;
+	};
 
 	/** The card scheduled for `day`; fills the day by rule when nobody did (only for today) */
 	const cardFor = async (day: string, fill: boolean) => {
@@ -42,7 +46,7 @@ export function registerDykRoutes(router: any, context: any) {
 			const picked = await database.raw(
 				`SELECT c.id FROM dyk_cards c
 				 LEFT JOIN LATERAL (SELECT max(day) AS last FROM dyk_schedule s WHERE s.card_id = c.id) u ON true
-				 WHERE c.status = 'approved' AND ${LESSON_OK}
+				 WHERE c.status = 'approved' AND ${lessonOk()}
 				   ${withRepeat ? `AND (u.last IS NULL OR u.last <= ?::date - ${REPEAT_DAYS})` : ''}
 				 ORDER BY u.last NULLS FIRST, c.date_created, c.id LIMIT 1`,
 				withRepeat ? [day] : [],

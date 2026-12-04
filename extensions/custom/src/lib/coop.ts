@@ -18,6 +18,7 @@
  */
 import { COIN, CoinError, earnCoins, lockPurse, spend, unlockContent } from './coins';
 import { BASE_LANG } from './extensive';
+import { freeBeta } from './growthConfig';
 import { vnDay } from './days';
 import { levelOf } from './xp';
 import { diffWords, isRight, tokens } from './intensive';
@@ -128,7 +129,7 @@ export async function pickLesson(db: any, userIds: string[]): Promise<LessonPick
 	const options: { id: string; prices: Record<string, number>; tier: number; fresh: boolean; sentences: any[] }[] = [];
 	for (const [id, sentences] of by) {
 		const prices: Record<string, number> = {};
-		for (const u of userIds) prices[u] = sentences[0].is_premium && !own.get(u)!.has(id) ? price : 0;
+		for (const u of userIds) prices[u] = sentences[0].is_premium && !own.get(u)!.has(id) && !freeBeta() ? price : 0;
 		if (userIds.some((u) => prices[u]! > (purse.get(u) ?? 0))) continue;
 		options.push({ id, prices, tier: userIds.filter((u) => prices[u]! > 0).length, fresh: !done.has(id) && !sentences.some((s) => seen.has(s.id)), sentences });
 	}

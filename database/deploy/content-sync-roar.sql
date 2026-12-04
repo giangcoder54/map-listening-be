@@ -1,0 +1,9 @@
+-- Roar (Katy Perry) Extensive lesson: local rewrote the Vietnamese (intro, explore, summary, 3 questions) after it was exported.
+\set ON_ERROR_STOP on
+set client_encoding = 'UTF8';
+begin;
+update el_lessons t set intro = n.intro, explore = n.explore, summary = n.summary, date_updated = now()
+  from jsonb_populate_record(null::el_lessons, $j${"id": "913040d6-6064-4b26-8f3d-d4c6318f1b4d", "intro": "Roar của Katy Perry, bản chậm có vang. Nghe hết rồi trả lời vài câu nhẹ nhàng nha.", "explore": ["Sư tử, hổ rồi tiếng gầm trong bài đều ý nói một chuyện: nín nhịn lâu quá rồi, giờ dám lên tiếng.", "Đoạn có con bướm với con ong là nhắc tới câu nói nổi tiếng của võ sĩ quyền Anh Muhammad Ali."], "summary": "Katy kể hồi trước toàn cắn răng chịu, người ta nói gì cũng nghe cho yên chuyện. Tới lúc chịu hết nổi, Katy đứng dậy, dám nói điều mình nghĩ và tự tin như một nhà vô địch."}$j$::jsonb) n where t.id = n.id;
+update el_questions t set explain = n.explain, options = n.options
+  from jsonb_populate_recordset(null::el_questions, $j$[{"id": "9f2d21de-480d-4594-8ae1-77b71f7b44c3", "explain": "Katy sợ sinh chuyện nên có gì cũng giữ trong lòng.", "options": ["Tại nghĩ người ta lúc nào cũng đúng", "Tại mệt quá, không muốn thức khuya", "Tại sợ làm căng rồi sinh chuyện"]}, {"id": "5a22b84d-2a91-484f-b4b9-6fbe74722863", "explain": "Không đợi ai cứu, Katy tự làm người hùng của đời mình.", "options": ["Bỏ ngang giữa chừng rồi đâu lại vào đấy", "Nhờ có người khác tới kéo mình dậy", "Tự đi lên từ con số không"]}, {"id": "f9743376-eb15-4d16-8978-28b68c99dcf4", "explain": "Đầu bài Katy toàn im lặng, tới điệp khúc thì tự tin nói lớn.", "options": ["Hồi đầu hay cãi, giờ thì im cho yên chuyện", "Hết nhịn nhục, dám nói cho ra lẽ", "Hết lủi thủi một mình, đã có người mới"]}]$j$::jsonb) n where t.id = n.id;
+commit;

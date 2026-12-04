@@ -120,6 +120,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return new Map<string, string>([...rows.map((r: any) => [r.key, r.text] as [string, string]), ...subs.map((r: any) => [`s${r.n}:sub`, r.text] as [string, string])]);
 	};
 	const pickOr = (tr: Map<string, string> | null, key: string, base: string | null) => tr?.get(key) ?? base;
+	const b64 = (t: string | null) => (t ? Buffer.from(String(t), 'utf8').toString('base64') : undefined);
 	/** A sentence's traps, with the note and the real-sound text in the learner's language where there is one */
 	const trapsOf = (s: any, tr: Map<string, string> | null = null): Trap[] => (Array.isArray(s.traps) ? s.traps : []).map((t: Trap, j: number) => ({
 		...t, note: pickOr(tr, `s${s.n}:t${j}:note`, t.note ?? null) ?? undefined, real: pickOr(tr, `s${s.n}:t${j}:real`, t.real ?? null) ?? undefined,
@@ -229,7 +230,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
 		const acc = await accessOf(database, userId, 'il', logger, [l.id]);
 		const locked = acc.locked(l) && !req.accountability?.admin;
-		const sentences = locked ? [] : await database('il_sentences_v').select('id', 'n', 'start_ms', 'end_ms', 'text', 'part').where('lesson_id', l.id).orderBy('n');
+		const sentences = locked ? [] : await database('il_sentences_v').select('id', 'n', 'start_ms', 'end_ms', 'text', 'part', 'sub').where('lesson_id', l.id).orderBy('n');
 		const same = sameAs(sentences);
 		// An unfinished go with a sentence typed is picked up where it was left
 		const open = userId
@@ -251,7 +252,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			// same_as: the first sentence with the same words (a repeated line is typed once)
 			// k: the sentence text, base64, so the page checks each try itself (lib/ilGrade.ts, no request per check);
 			// base64 only keeps it off the screen. Only a learner the passage is open to gets it (locked = no sentences)
-			sentences: sentences.map((s: any, i: number) => ({ id: s.id, n: s.n, start: s.start_ms, end: s.end_ms, words: tokens(s.text).length, part: s.part, same_as: same[i], k: Buffer.from(String(s.text), 'utf8').toString('base64') })),
+			// sk: its translation in the learner's language, encoded the same way, so the answer shows with no wait
+			sentences: sentences.map((s: any, i: number) => ({ id: s.id, n: s.n, start: s.start_ms, end: s.end_ms, words: tokens(s.text).length, part: s.part, same_as: same[i], k: b64(s.text), sk: b64(pickOr(tr, `s${s.n}:sub`, s.sub ?? null)) })),
 		} });
 	}));
 

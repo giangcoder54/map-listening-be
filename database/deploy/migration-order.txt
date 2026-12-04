@@ -23,3 +23,5 @@
 2027-01-18_lesson_starts.sql
 2027-01-19_il_clip_picks.sql
 2027-01-20_burned_subs.sql
+2027-01-21_free_beta.sql
+2027-01-22_schema_migrations.sql

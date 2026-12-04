@@ -15,6 +15,7 @@
  */
 import { PRACTICE, UUID_RE, acceptOf, answerOf, practicePrefsOf } from '../lib/lessons';
 import { reviewPrompt } from '../lib/reviewDue';
+import { freeBeta } from '../lib/growthConfig';
 import { DEFAULT_GOAL, TZ, XP, engagementOf, recordPractice } from '../lib/xp';
 
 export { TZ, XP };
@@ -358,7 +359,7 @@ export function registerEngagementRoutes(router: any, context: any) {
 				.orderBy('r.due_at', 'asc')
 				.limit(limit * 2);
 			const items = rows
-				.filter((r: any) => !r.premium_content)
+				.filter((r: any) => !r.premium_content || freeBeta())
 				.slice(0, limit)
 				.map((r: any) => {
 					const answer = answerOf(r, r.text, r.answer_mode === 'per_clip' ? 'per_clip' : 'one_answer');
@@ -406,7 +407,7 @@ export function registerEngagementRoutes(router: any, context: any) {
 				.where({ 'r.user_id': userId, 'r.clip_id': clipId })
 				.first();
 			if (!r) return res.status(404).json({ success: false, message: 'Not in your review list' });
-			if (r.premium_content) {
+			if (r.premium_content && !freeBeta()) {
 				return res.status(403).json({ success: false, code: 'PREMIUM_REQUIRED' });
 			}
 			const answer = answerOf(r, r.text, r.answer_mode === 'per_clip' ? 'per_clip' : 'one_answer');

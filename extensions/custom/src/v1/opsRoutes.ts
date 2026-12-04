@@ -2,6 +2,9 @@
  * Ops: health check, error reports from the site, contact form.
  *
  *   GET  /health          Directus + database up? (uptime monitors)
+ *   GET  /version         which code and which migrations this server runs: the extension's git commit (scripts/build-info.mjs,
+ *                         at build time), the last migrations in schema_migrations, and the ones of migration-order.txt
+ *                         not applied yet. The web's own commit is at <site>/version.json, which also shows this.
  *   POST /client-errors   { message, stack?, url?, source? } -> Telegram, deduplicated
  *   POST /support         { email, name?, topic?, message, website (honeypot) }
  */
@@ -9,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { notifyAdmin } from '../lib/telegram';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { verifyTurnstile } from '../lib/turnstile';
+import { BUILD_INFO } from '../generated/buildInfo';
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -43,6 +47,28 @@ export function registerOpsRoutes(router: any, context: any) {
 			logger?.error?.(`[health] database: ${String(error)}`);
 			return res.status(503).json({ status: 'error', database: false });
 		}
+	});
+
+	router.get('/version', async (_req: any, res: any) => {
+		res.set('Cache-Control', 'no-store');
+		const { migrations: order, ...build } = BUILD_INFO;
+		let applied: { name: string; applied_at: string; applied_by: string | null }[] | null = null;
+		try {
+			applied = (await database.raw('SELECT name, applied_at, applied_by FROM schema_migrations ORDER BY name')).rows;
+		} catch {
+			/* no schema_migrations yet (2027-01-22_schema_migrations.sql not run) */
+		}
+		const names = new Set((applied || []).map((m) => m.name));
+		return res.json({
+			api: build,
+			migrations: applied
+				? {
+					applied: applied.length,
+					last: applied.slice(-3).reverse(),
+					pending: order.filter((n) => !names.has(n)),
+				}
+				: { applied: null, last: [], pending: null, note: 'schema_migrations missing: run database/deploy/migrate.sh' },
+		});
 	});
 
 	router.post('/client-errors', async (req: any, res: any) => {
