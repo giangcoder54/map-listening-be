@@ -29,6 +29,13 @@ git log --oneline $(git tag -l 'prod-*' | sort | tail -1)..HEAD
 
 ## Log
 
+### 2026-12-04
+- Backend `6c168b9`, web `7e4f70d` (both `feature/rule-flow`). Tags `prod-2026-12-04`. Checked at /version.json: pending none, not dirty.
+- Migrations: `2027-01-21_free_beta.sql`, `2027-01-22_schema_migrations.sql` (first run of migrate.sh: baseline up to 2027-01-20).
+- Data: `content-sync.sql` (base `D:\backup-server\2026-12-03\db.dump`): 12 videos, 1221 lines, 14 Extensive (13 new + Tony Stark re-cut), 3 Intensive, all drafts. Ran clean, no warnings.
+- Free beta switch shipped OFF; turned on from /admin/gems.
+- Server backup before the deploy: `~/backup-2026-12-04.dump` on the server.
+
 ### 2026-12-01
 - Backend `58b7729`, web `554ec03` (both `feature/rule-flow`). Tags `prod-2026-12-01`.
 - Migrations: everything in `migration-order.txt` up to `2027-01-20_burned_subs.sql`.
