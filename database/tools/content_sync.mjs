@@ -111,7 +111,19 @@ const overlaps = db => query(db, `select a.id || ' ' || b.id || '|' || sv.youtub
 	where a.kind = 'sentence';`)
 
 function toSql(changes) {
-	const out = ['-- Made by database/tools/content_sync.mjs. Content only; deletes only replaced sentence lines nothing uses; safe to run twice.', '\\set ON_ERROR_STOP on', "set client_encoding = 'UTF8';", 'begin;']
+	const out = ['-- Made by database/tools/content_sync.mjs. Content only; deletes only replaced sentence lines nothing uses and re-cut segments of draft Extensive lessons; safe to run twice.', '\\set ON_ERROR_STOP on', "set client_encoding = 'UTF8';", 'begin;']
+	// Extensive segments local removed (a draft lesson cut again): the new ones carry the same (lesson_id, n), so the
+	// old ones must go first or the inserts are skipped and their questions fail. Only while the lesson is still a draft
+	// on the server, the segment is as in base and no question of the server hangs on it.
+	const segs = changes.find(c => c.t === 'el_segments')
+	const recut = (segs?.goneRows || []).map(({ id, lesson_id, n, start_ms, end_ms }) => ({ id, lesson_id, n, start_ms, end_ms }))
+	if (recut.length) {
+		out.push(`\n-- el_segments: ${recut.length} re-cut on local (draft lessons)`)
+		out.push(`delete from el_segments t using jsonb_populate_recordset(null::el_segments, ${literal(recut)}::jsonb) o
+  where t.id = o.id and (t.lesson_id, t.n, t.start_ms, t.end_ms) = (o.lesson_id, o.n, o.start_ms, o.end_ms)
+    and exists (select 1 from el_lessons l where l.id = t.lesson_id and l.status = 'draft')
+    and not exists (select 1 from el_questions q where q.segment_id = t.id);`)
+	}
 	for (const { t, key, cols, added, changed } of changes.filter(c => c.added.length || c.changed.length)) {
 		out.push(`\n-- ${t}: ${added.length} new, ${changed.length} changed`)
 		const sent = cols.filter(c => !COUNTERS.includes(c))
