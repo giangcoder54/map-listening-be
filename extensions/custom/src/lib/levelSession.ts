@@ -5,6 +5,7 @@
  */
 import { loadLevelRules, recordAnswers, skillsOf } from './ability';
 import { diffWords } from './intensive';
+import { keepWord } from './levelWords';
 import { CoinError, earnCoins, spend } from './coins';
 import { freeBeta } from './growthConfig';
 import { vnDay } from './days';
@@ -135,11 +136,13 @@ export async function saveAnswer(db: Db, userId: string, id: string, body: { que
 		if (stage.answers?.[itemId]) return; // sent twice
 		const question = (await questionsOf(trx, [itemId], 'vi-VN')).get(itemId);
 		const item = await trx('learn_items').where('id', itemId).first('source', 'source_id', 'source_key');
-		if (!question || !item) throw new LevelError(404, 'QUESTION_GONE');
+		if (!question || (!item && !question.word)) throw new LevelError(404, 'QUESTION_GONE');
 		const right = question.typed ? typedRight(question.typed.answer, typed) : option === question.answer_id;
 		const listens = Math.max(1, Math.min(20, Math.round(Number(body.listens) || 1)));
 		stage.answers = { ...stage.answers, [itemId]: { option: question.typed ? typed : option, right, listens } };
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
+		// A new word says nothing about the learner's ear: it only joins their word list when missed
+		if (!item) { if (!right) await keepWord(trx, userId, itemId); return; }
 		await recordAnswers(trx, userId, [{ item: { source: item.source, sourceId: item.source_id, key: item.source_key }, right, assisted: stage.key === 'review' }]);
 	});
 }

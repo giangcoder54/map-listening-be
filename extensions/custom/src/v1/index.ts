@@ -17,6 +17,7 @@ import { registerLevelRoutes } from './levelRoutes';
 import { registerNotificationRoutes } from './notificationRoutes';
 import { registerAdminDiagRoutes } from './adminDiagRoutes';
 import { registerAdminTestRoutes } from './adminTestRoutes';
+import { registerAdminWordRoutes } from './adminWordRoutes';
 import { registerBlogRoutes } from './blogRoutes';
 import { registerOpsRoutes } from './opsRoutes';
 import { registerAdminGrowthRoutes } from './adminGrowthRoutes';
@@ -343,6 +344,7 @@ export default defineEndpoint((router, context) => {
 	registerNotificationRoutes(router, context);
 	registerAdminDiagRoutes(router, context);
 	registerAdminTestRoutes(router, context);
+	registerAdminWordRoutes(router, context);
 	registerBlogRoutes(router, context);
 	registerOpsRoutes(router, context);
 	registerAdminGrowthRoutes(router, context);

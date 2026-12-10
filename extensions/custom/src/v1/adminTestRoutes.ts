@@ -23,6 +23,9 @@ const LANGS = ['en-US'];
 
 const norm = (t: string) => String(t).toLowerCase().replace(/’/g, "'").replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean).join(' ');
 const hasPhrase = (text: string, phrase: string) => ` ${text} `.includes(` ${norm(phrase)} `);
+/** Two choices for a gap = a minimal pair (F8), the same rule as tools/test_write.py */
+const formatOf = (family: string, q: { prompt: string; options: string }) =>
+	family.startsWith('M') ? 'F4' : q.prompt.includes('___') && JSON.parse(q.options).length === 2 ? 'F8' : 'F2';
 const list = (v: any): any[] => (Array.isArray(v) ? v : typeof v === 'string' ? JSON.parse(v) : []);
 
 export function registerAdminTestRoutes(router: any, context: any) {
@@ -41,7 +44,7 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		.join('learn_items as i', function (this: any) { this.on('i.source_id', 'q.id').andOnVal('i.source', 'test_question'); })
 		.join('source_videos as sv', 'sv.id', 'q.source_video_id')
 		.join('learn_passages as p', 'p.id', 'i.passage_id');
-	const COLUMNS = ['p.pool', 'q.id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'q.heard', 'q.start_ms', 'q.end_ms', 'q.batch', 'i.family', 'i.level', 'i.state', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.has_burned_subs'];
+	const COLUMNS = ['p.pool', 'q.id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'q.heard', 'q.start_ms', 'q.end_ms', 'q.batch', 'i.family', 'i.format', 'i.level', 'i.state', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.has_burned_subs'];
 
 	router.get('/admin/test-questions', staff(async (req: any, res: any) => {
 		const page = Math.max(1, Number(req.query.page) || 1);
@@ -123,7 +126,7 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		const { source_video_id, start_ms, end_ms } = r.question;
 		const [passage] = await trx('learn_passages').insert({ source_video_id, start_ms, end_ms, level: r.level, pool: practice ? 'practice' : 'test' })
 			.onConflict(['source_video_id', 'start_ms', 'end_ms']).merge(['level', 'pool']).returning('id');
-		const item = { passage_id: passage.id ?? passage, family: r.family, format: r.family.startsWith('M') ? 'F4' : 'F2', level: r.level, b: (r.level - 5) * 0.5 };
+		const item = { passage_id: passage.id ?? passage, family: r.family, format: formatOf(r.family, r.question), level: r.level, b: (r.level - 5) * 0.5 };
 		await trx('learn_items').insert({ ...item, source: 'test_question', source_id: id, state: practice ? 'practice' : 'draft', reviewed: true })
 			.onConflict(['source', 'source_id', 'source_key']).merge({ ...item, date_updated: trx.fn.now() });
 		for (const lang of LANGS) {

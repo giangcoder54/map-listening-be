@@ -10,6 +10,7 @@
 import { choicesFor, targetOf, type PoolClip } from './runs';
 import { answerOf } from './lessons';
 import { normalizeAnswer } from '../v1/engagementRoutes';
+import { wordQuestions } from './levelWords';
 
 type Db = any;
 export const BASE = 'vi-VN';
@@ -26,6 +27,10 @@ export type Question = {
 	answer_id: string; explain: string | null
 	/** dictation: the sentence around the gap and the words to type. No options. */
 	typed?: { before: string; after: string; answer: string }
+	/** a new word: the page asks what it means (lib/levelWords.ts) */
+	word?: string
+	/** a minimal pair: two words that sound alike, shown side by side */
+	pair?: boolean
 	/** what is said, for "a sentence you can hear now" */
 	line: string | null
 	/** the lesson the audio comes from, for the title of a stage */
@@ -60,7 +65,10 @@ export function gapOf(text: string, phrase: string) {
 export async function questionsOf(db: Db, itemIds: string[], lang: string): Promise<Map<string, Question>> {
 	const out = new Map<string, Question>();
 	if (!itemIds.length) return out;
-	const items = await db('learn_items').whereIn('id', itemIds).select('id', 'source', 'source_id', 'source_key', 'family');
+	const items = await db('learn_items').whereIn('id', itemIds).select('id', 'source', 'source_id', 'source_key', 'family', 'format');
+	// the ids that are not in the index are the new words of a session
+	const indexed = new Set(items.map((i: any) => i.id));
+	for (const [id, q] of await wordQuestions(db, itemIds.filter((x) => !indexed.has(x)), lang)) out.set(id, q);
 	const idsOf = (source: string) => items.filter((i: any) => i.source === source).map((i: any) => i.source_id);
 
 	const clipIds = idsOf('clip');
@@ -105,7 +113,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string): Prom
 	const ilBy = new Map<string, any>(il.map((x: any) => [x.id, x]));
 
 	for (const item of items) {
-		const base = { id: item.id as string, family: item.family as string };
+		const base = { id: item.id as string, family: item.family as string, ...(item.format === 'F8' ? { pair: true } : {}) };
 		if (item.source === 'clip') {
 			const c = clipBy.get(item.source_id);
 			if (!c?.youtube_video_id) continue;

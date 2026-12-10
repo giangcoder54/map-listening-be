@@ -7,6 +7,7 @@
  *                  practice pool only, the passage not heard for seen_days, never two overlapping
  *                  passages of one video in a week, favourite topics first, 80% own level / 20% one up
  */
+import { pickWords } from './levelWords';
 import { vnDay } from './days';
 import { familiesOfLevel, loadLevelRules, skillsOf, type LevelRules } from './ability';
 
@@ -25,9 +26,12 @@ const MAIN_SOURCE: Record<string, string[]> = { F1: ['il_trap'], F2: ['clip'], F
 
 /**
  * What the session page can ask: a question with choices, or the missing words of an Intensive sentence typed
- * (il_trap). A clip only when it has wrong choices written. `i` = learn_items.
+ * (il_trap). A clip only when it has wrong choices written. An Extensive question only when it belongs to one
+ * part of the video: the ones about the whole video would mean sitting through 4-8 minutes. `i` = learn_items.
  */
-export const PLAYABLE = `(i.source IN ('el_question', 'il_gist', 'il_trap', 'test_question') OR (i.source = 'clip' AND EXISTS (
+export const PLAYABLE = `(i.source IN ('il_gist', 'il_trap', 'test_question')
+	OR (i.source = 'el_question' AND EXISTS (SELECT 1 FROM el_questions pq WHERE pq.id = i.source_id AND pq.segment_id IS NOT NULL))
+	OR (i.source = 'clip' AND EXISTS (
 	SELECT 1 FROM listening_clips pc WHERE pc.id = i.source_id AND pc.challenge_mode IS DISTINCT FROM 'sentence' AND CASE WHEN jsonb_typeof(pc.choices) = 'array' THEN jsonb_array_length(pc.choices) > 0 ELSE false END)))`;
 
 const stockOf = (db: Db, level: number, column: 'family' | 'format') =>
@@ -253,10 +257,16 @@ export async function planSession(db: Db, userId: string, opts: { extra?: boolea
 			.whereRaw(`(m.seen_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ?`, [vnDay()])
 			.whereRaw(PLAYABLE).orderBy('m.seen_at').limit(size.review).select('i.id')).map((x: any) => x.id);
 		if (missed.length) stages.push({ key: 'review', items: missed });
-		// "words" (5 new words) waits for the CEFR level of words (lex_entries.cefr is empty)
 
 		const focusSize = isLong(week.focus) ? Math.ceil(size.focus / 2) : size.focus;
-		const focus = await pick(trx, userId, level, [week.focus], focusSize, stretch, taken, rules, isLong(week.focus) ? 4 : 1);
+		// At least a quarter of the focus stage is minimal pairs, first, when the skill has them: they train the ear for one contrast
+		const pairs: string[] = [];
+		const pairLevels: [number, number] = [Math.max(1, level - 1), Math.min(9, level + 1)];
+		for (const c of await candidates(trx, userId, { families: [week.focus], n: focusSize, levels: pairLevels, formats: ['F8'] }, rules, 60)) {
+			if (pairs.length >= Math.round(focusSize / 4)) break;
+			if (taken.add(c)) pairs.push(c.id);
+		}
+		const focus = [...pairs, ...(await pick(trx, userId, level, [week.focus], focusSize - pairs.length, stretch, taken, rules, isLong(week.focus) ? 4 : 1))];
 		if (focus.length) stages.push({ key: 'focus', family: week.focus, items: focus });
 
 		const others: string[] = [...(week.review_families || []), ...(week.own_family ? [week.own_family] : [])];
@@ -267,12 +277,20 @@ export async function planSession(db: Db, userId: string, opts: { extra?: boolea
 		}
 		if (mix.length) stages.push({ key: 'mix', items: mix });
 
+		// Today's format first; when it has nothing for this level, the next ones, so the stage is not just dropped
 		const formats: string[] = week.formats || [];
-		const format = formats.length ? formats[(n - 1) % formats.length]! : null;
-		if (format) {
-			const main = await pickMain(trx, userId, level, await familiesOfLevel(trx, level), format, size.main, taken, rules);
-			if (main.length) stages.push({ key: 'main', format, items: main });
+		const turn = formats.length ? (n - 1) % formats.length : 0;
+		const families = await familiesOfLevel(trx, level);
+		for (const format of new Set([...formats.slice(turn), ...formats.slice(0, turn), ...MAIN.flat()])) {
+			const main = await pickMain(trx, userId, level, families, format, size.main, taken, rules);
+			if (main.length) { stages.push({ key: 'main', format, items: main }); break; }
 		}
+
+		// New words go before the listening, picked last so they can be ones said in today's videos
+		const videos = (await trx('learn_items as i').join('learn_passages as p', 'p.id', 'i.passage_id')
+			.whereIn('i.id', stages.flatMap((s) => s.items)).distinct('p.source_video_id')).map((x: any) => x.source_video_id);
+		const words = await pickWords(trx, userId, level, videos, size.words);
+		if (words.length) stages.splice(stages[0]?.key === 'review' ? 1 : 0, 0, { key: 'words', items: words });
 
 		const [session] = await trx('plan_sessions').insert({ week_id: week.id, user_id: userId, n, minutes, stages: JSON.stringify(stages) }).returning('*');
 		return { state: 'ready', week, session, resumed: false };

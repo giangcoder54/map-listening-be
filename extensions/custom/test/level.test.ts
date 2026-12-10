@@ -13,6 +13,7 @@ import { DEFAULT_LEVEL_RULES, barOf, recordAnswers, skillPercent, step } from '.
 import { planSession, weekStartOf } from '../src/lib/planner';
 import { levelNotices } from '../src/lib/levelNotices';
 import { recordRoom } from '../src/lib/coopEvidence';
+import { keepWord, pickWords } from '../src/lib/levelWords';
 import { gapOf, questionsOf } from '../src/lib/levelQuestions';
 import { intensiveAnswers } from '../src/lib/evidence';
 import { extraSession, finishSession, getSession, saveAnswer, saveStage, today } from '../src/lib/levelSession';
@@ -269,4 +270,44 @@ test('dictation: the gap is cut out of the sentence and typed answers are graded
 	const made = await questionsOf(db, rows.map((r: any) => r.id), 'vi-VN');
 	assert.ok(made.size >= rows.length * 0.95, `${made.size} of ${rows.length} make a question`);
 	for (const q of made.values()) assert.ok(q.typed!.answer && q.end > q.start);
+});
+
+test('new words: five of the level, heard in a sentence, a missed one joins My words, none is taught twice', async () => {
+	const user = (await db('directus_users').first('id')).id;
+	const trx = await db.transaction();
+	try {
+		await trx('plan_sessions').where('user_id', user).delete();
+		await trx('user_words').where('user_id', user).delete();
+		for (let level = 1; level <= 9; level++) {
+			const ids = await pickWords(trx, user, level, [], 5);
+			assert.equal(ids.length, 5, `level ${level}`);
+			const made = await questionsOf(trx, ids, 'vi-VN');
+			assert.equal(made.size, 5, `level ${level} questions`);
+			for (const q of made.values()) {
+				assert.ok(q.word && q.end > q.start && q.options.some((o) => o.id === q.answer_id));
+				assert.equal(new Set(q.options.map((o) => o.text.toLowerCase())).size, q.options.length);
+			}
+			// asked again it is the same question
+			assert.deepEqual((await questionsOf(trx, ids, 'vi-VN')).get(ids[0]!)!.options, made.get(ids[0]!)!.options);
+		}
+		const [first] = await pickWords(trx, user, 4, [], 1);
+		await keepWord(trx, user, first!);
+		assert.equal(Number((await trx('user_words').where('user_id', user).count('* as n').first())!.n), 1);
+		assert.equal(Number((await trx('review_cards').where({ user_id: user, kind: 'word' }).count('* as n').first())!.n) >= 1, true);
+		const word = (await questionsOf(trx, [first!], 'vi-VN')).get(first!)!.word;
+		const again = await questionsOf(trx, await pickWords(trx, user, 4, [], 40), 'vi-VN');
+		assert.ok(![...again.values()].some((q) => q.word === word));
+	} finally {
+		await trx.rollback();
+	}
+});
+
+test('minimal pairs: two words side by side, the answer is one of them', async () => {
+	const items = await db('learn_items').where({ format: 'F8', state: 'practice', active: true }).limit(20).select('id');
+	assert.ok(items.length > 0, 'load docs/giao-trinh/practice/F8-lo1.py first');
+	for (const q of (await questionsOf(db, items.map((i: any) => i.id), 'vi-VN')).values()) {
+		assert.equal(q.pair, true);
+		assert.equal(q.options.length, 2);
+		assert.ok(q.prompt.includes('___') && q.options.some((o) => o.id === q.answer_id));
+	}
 });
