@@ -7,7 +7,7 @@
  *   GET   /me/settings            daily goal, hidden from the leaderboard, learning goal,
  *                                 practice (how steps 2 and 3 are played, lib/lessons.ts PRACTICE)
  *   PATCH /me/settings            (learning goal: the one-question survey after sign-in)
- *   GET   /leaderboard            ?period=week|month: top learners by XP (+ my rank)
+ *   GET   /leaderboard            ?period=week|month: top learners by XP (+ my rank). 404 while LEADERBOARD_ON is off
  *   GET   /review/due             clips to review now (answer hidden)
  *   POST  /review/:clipId         { answer } -> right or wrong, next date
  *
@@ -56,6 +56,8 @@ const periodStart = (unit: 'week' | 'month') => `date_trunc('${unit}', now() AT 
  */
 const LEADERBOARD_TTL_MS = 120_000;
 type Ranked = { user_id: string; xp: number; seconds: number; u?: any };
+/** Same switch as GAMIFICATION on the web (src/utils/features.ts): off = nobody can read the board. XP is still counted */
+const LEADERBOARD_ON: boolean = false;
 const leaderboardCache = new Map<string, { at: number; rows: Promise<Ranked[]> }>();
 const BOARD_USER = ['id', 'first_name', 'last_name', 'avatar', 'avatar_url', 'leaderboard_hidden', 'status'];
 /** How many rows (sorted, most XP first) have more than `xp`, or at least `xp` with `orEqual` */
@@ -223,6 +225,7 @@ export function registerEngagementRoutes(router: any, context: any) {
 
 	// ── Leaderboard ───────────────────────────────────────────────────────
 	router.get('/leaderboard', async (req: any, res: any) => {
+		if (!LEADERBOARD_ON) return res.status(404).json({ success: false, code: 'OFF' });
 		const userId = req.accountability?.user ?? null;
 		const unit = req.query.period === 'month' ? 'month' : 'week';
 		// scope=friends: only the learners who added each other (v1/friendsRoutes.ts), and the learner

@@ -12,6 +12,7 @@
  *     buyer's orders in the next AFFILIATE_COMMISSION_MONTHS months, renewals included
  *   - else, first paid order of that friend -> the referrer gets Premium days
  */
+import { notify } from './notify';
 import { customAlphabet } from 'nanoid';
 import { earnCoins } from './coins';
 import { growthConfig } from './growthConfig';
@@ -218,6 +219,7 @@ export async function recordConversion(purchaseId: string, context: any) {
 		}).onConflict('purchase_id').ignore().returning('id');
 		if (!added.length) return;
 		await earnCoins(trx, buyer.referred_by, { reason: 'referral', amount: coins, dedupe: `referral:${purchaseId}`, meta: { order_id: purchaseId } });
+		await notify(trx, buyer.referred_by, 'referral_reward', `referral:${purchaseId}`, { coins });
 		logger?.info?.(`[referral] ${buyer.referred_by} earned ${coins} Kim cương (order ${purchaseId})`);
 	});
 }

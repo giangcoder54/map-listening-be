@@ -315,13 +315,18 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 	}));
 
 	/** How hard the passage is (1-3): first set by whoever wrote it, the team can change it */
+	/** { level? 1-3, level9? 1-9 (the learner scale), accent? us | uk | au | other }: any of them */
 	router.put('/admin/intensive/:id/level', staff(async (req, res) => {
 		const id = String(req.params.id);
-		const level = Number(req.body?.level);
-		if (!UUID_RE.test(id) || ![1, 2, 3].includes(level)) return res.status(400).json({ success: false, message: 'Bad request' });
-		const n = await database('il_lessons').where('id', id).update({ level, date_updated: database.fn.now() });
+		const b = req.body || {};
+		const patch: any = { date_updated: database.fn.now() };
+		if (b.level !== undefined) { if (![1, 2, 3].includes(Number(b.level))) return res.status(400).json({ success: false, message: 'Bad request' }); patch.level = Number(b.level); }
+		if (b.level9 !== undefined) { if (!Number.isInteger(Number(b.level9)) || Number(b.level9) < 1 || Number(b.level9) > 9) return res.status(400).json({ success: false, message: 'Level 1-9' }); patch.level9 = Number(b.level9); }
+		if (b.accent !== undefined) { if (b.accent !== '' && b.accent !== null && !['us', 'uk', 'au'].includes(String(b.accent))) return res.status(400).json({ success: false, message: 'Giọng không hợp lệ' }); patch.accent = b.accent || null; }
+		if (!UUID_RE.test(id) || Object.keys(patch).length === 1) return res.status(400).json({ success: false, message: 'Bad request' });
+		const n = await database('il_lessons').where('id', id).update(patch);
 		if (!n) return res.status(404).json({ success: false, message: 'Not found' });
-		return res.json({ success: true, data: { level } });
+		return res.json({ success: true, data: { level: patch.level, level9: patch.level9, accent: patch.accent } });
 	}));
 
 	/** The gist question (base text) and the sentences that hold its answer */

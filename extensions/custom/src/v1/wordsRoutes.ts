@@ -1,6 +1,6 @@
 /**
- * "Từ của tôi": the words a learner saved with the bookmark button, from any feature (Extensive, Intensive, the
- * dictionary), in one store (user_words, migration 2026-11-20_user_words.sql) its schedule is a card in review_cards; reviewing is /review (v1/reviewRoutes.ts).
+ * "Từ của tôi": every word a learner is learning: saved with the bookmark button (Extensive, Intensive, the dictionary)
+ * or added by itself when they did not know it (an Intensive result, the diagnostic test), in one store (user_words, migration 2026-11-20_user_words.sql) its schedule is a card in review_cards; reviewing is /review (v1/reviewRoutes.ts).
  *
  *   GET  /words                 ?q=&stage=all|due|new|learning|known&sort=new|due|az&page=&limit=  the list, with counts
  *   GET  /words/saved           ?w=a,b,c  which of these words are saved (for bookmark buttons)
@@ -22,6 +22,22 @@ const KNOWN_DAYS = 21;
 const clean = (v: unknown, max = 600) => String(v ?? '').slice(0, max);
 /** A whole number the integer columns can hold; anything else is not kept */
 const intOr = (v: unknown) => (v !== null && v !== '' && Math.abs(Math.round(Number(v))) <= 2147483647 ? Math.round(Number(v)) : null);
+/** Meaning (the learner's language when Wiktionary has it, else the English gloss) and IPA */
+export const fromDict = async (database: any, word: string, lang: string) => {
+	const row = await database('wiktionary_en').select('doc').where({ w: word }).first();
+	let doc = row?.doc;
+	if (!doc) return { meaning: null, ipa: null };
+	const l = String(lang || 'vi').slice(0, 2);
+	const own = await meaningFor(database, word, l);
+	if (own) return { meaning: own.meaning, ipa: cleanIpa(row.doc.ipa || doc.ipa) };
+	let meaning = (Array.isArray(doc.tr?.[l]) ? doc.tr[l].join(', ') : doc.tr?.[l]) || doc.senses?.[0]?.g || null;
+	if (!meaning && doc.form_of?.lemma) {
+		doc = (await database('wiktionary_en').select('doc').where({ w: doc.form_of.lemma }).first())?.doc || doc;
+		meaning = doc.senses?.[0]?.g || null;
+	}
+	return { meaning, ipa: cleanIpa(row.doc.ipa || doc.ipa) };
+};
+
 export function registerWordsRoutes(router: any, context: any) {
 	const { database, logger } = context;
 	const wrap = (what: string, handler: (req: any, res: any) => Promise<any>) => async (req: any, res: any) => {
@@ -39,22 +55,6 @@ export function registerWordsRoutes(router: any, context: any) {
 		video_id: r.video_id, start: r.start_ms, end: r.end_ms, example: r.example,
 		stage: stageOf(r), archived: !!r.suspended_at, due: r.due, saved_at: r.date_created,
 	});
-
-	/** Meaning (the learner's language when Wiktionary has it, else the English gloss) and IPA */
-	const fromDict = async (word: string, lang: string) => {
-		const row = await database('wiktionary_en').select('doc').where({ w: word }).first();
-		let doc = row?.doc;
-		if (!doc) return { meaning: null, ipa: null };
-		const l = String(lang || 'vi').slice(0, 2);
-		const own = await meaningFor(database, word, l);
-		if (own) return { meaning: own.meaning, ipa: cleanIpa(row.doc.ipa || doc.ipa) };
-		let meaning = (Array.isArray(doc.tr?.[l]) ? doc.tr[l].join(', ') : doc.tr?.[l]) || doc.senses?.[0]?.g || null;
-		if (!meaning && doc.form_of?.lemma) {
-			doc = (await database('wiktionary_en').select('doc').where({ w: doc.form_of.lemma }).first())?.doc || doc;
-			meaning = doc.senses?.[0]?.g || null;
-		}
-		return { meaning, ipa: cleanIpa(row.doc.ipa || doc.ipa) };
-	};
 
 	router.get('/words', wrap('list', async (req, res) => {
 		const userId = userOf(req);
@@ -112,7 +112,7 @@ export function registerWordsRoutes(router: any, context: any) {
 		let meaning = clean(b.meaning, 400).trim() || null;
 		let ipa = clean(b.ipa, 80).trim() || null;
 		if (!meaning || !ipa) {
-			const d = await fromDict(word, b.lang);
+			const d = await fromDict(database, word, b.lang);
 			meaning ||= d.meaning; ipa ||= d.ipa;
 		}
 		const forms = (Array.isArray(b.forms) ? b.forms : []).map((f: unknown) => wordKey(String(f || ''))).filter((f: string | null) => f && f !== word).slice(0, 8);

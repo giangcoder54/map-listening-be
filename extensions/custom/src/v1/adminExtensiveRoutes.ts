@@ -241,7 +241,7 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			await trx('el_lessons').where('id', id).update({
 				title: String(b.title || old.title).trim().slice(0, 200), level, topic: b.topic || null,
 				start_ms: segs[0]!.start_ms, end_ms: segs[segs.length - 1]!.end_ms, listen_for: listenFor, intro: b.intro ? String(b.intro).slice(0, 500) : null,
-				status, is_premium: b.is_premium === undefined ? old.is_premium : !!b.is_premium, note: b.note ? String(b.note).slice(0, 1000) : null, date_updated: trx.fn.now(),
+				status, is_premium: b.is_premium === undefined ? old.is_premium : !!b.is_premium, preview_questions: b.preview_questions === undefined ? old.preview_questions : !!b.preview_questions, note: b.note ? String(b.note).slice(0, 1000) : null, date_updated: trx.fn.now(),
 			});
 			// Keep the ids that come back (answers and stats are keyed by question id), drop the rest
 			const keepSeg = segs.map((s) => s.id).filter(Boolean);

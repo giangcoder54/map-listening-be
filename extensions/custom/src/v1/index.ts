@@ -12,6 +12,11 @@ import { ensurePhraseRequestsTable, handlePhraseRequest } from '../lib/phraseReq
 import { registerGrowthRoutes } from './growthRoutes';
 import { registerEngagementRoutes } from './engagementRoutes';
 import { registerPlacementRoutes } from './placementRoutes';
+import { registerDiagRoutes } from './diagRoutes';
+import { registerLevelRoutes } from './levelRoutes';
+import { registerNotificationRoutes } from './notificationRoutes';
+import { registerAdminDiagRoutes } from './adminDiagRoutes';
+import { registerAdminTestRoutes } from './adminTestRoutes';
 import { registerBlogRoutes } from './blogRoutes';
 import { registerOpsRoutes } from './opsRoutes';
 import { registerAdminGrowthRoutes } from './adminGrowthRoutes';
@@ -333,6 +338,11 @@ export default defineEndpoint((router, context) => {
 	registerGrowthRoutes(router, context);
 	registerEngagementRoutes(router, context);
 	registerPlacementRoutes(router, context);
+	registerDiagRoutes(router, context);
+	registerLevelRoutes(router, context);
+	registerNotificationRoutes(router, context);
+	registerAdminDiagRoutes(router, context);
+	registerAdminTestRoutes(router, context);
 	registerBlogRoutes(router, context);
 	registerOpsRoutes(router, context);
 	registerAdminGrowthRoutes(router, context);

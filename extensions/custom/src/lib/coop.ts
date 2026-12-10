@@ -24,6 +24,7 @@ import { levelOf } from './xp';
 import { diffWords, isRight, tokens } from './intensive';
 import { FEES, split, type Member } from './rooms';
 import { isEstablished } from './trust';
+import { recordRoom } from './coopEvidence';
 
 export const SIZE = 2;
 const IDLE_MIN = 30;
@@ -465,6 +466,8 @@ async function advance(trx: any, room: any, today: string, forfeit?: string) {
 	}
 	await trx('coop_rooms').where('id', room.id).update({ status: 'done', done_at: trx.fn.now(), deadline_at: null });
 	if (room.mode === 'duel') await settleDuel(trx, room, today, forfeit);
+	// what each heard goes into their skills; a savepoint, so a failure here never holds back the pot
+	await trx.transaction((t: any) => recordRoom(t, room)).catch(() => null);
 	return { done: true, idx: room.idx };
 }
 

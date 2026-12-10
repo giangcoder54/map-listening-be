@@ -112,11 +112,13 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 		const { rows } = await database.raw(`
 			SELECT p.id, p.short_id, p.title, p.status, p.is_premium, p.price_xu, p.sort, sv.youtube_video_id, sv.thumbnail_url, sv.title AS video_title, sv.channel_name,
 				count(c.id)::int AS total,
-				count(h.clip_id)::int AS hidden
+				count(h.clip_id)::int AS hidden,
+				greatest(p.date_created, max(c.date_created)) AS added_at,
+				coalesce(json_agg(DISTINCT jsonb_build_object('slug', c.skill_slug, 'name', c.skill_name)) FILTER (WHERE c.id IS NOT NULL), '[]') AS rules
 			FROM practice_videos p
 			JOIN source_videos sv ON sv.id = p.source_video_id
 			LEFT JOIN (
-				SELECT c.id, c.source_video_id FROM listening_clips c
+				SELECT c.id, c.source_video_id, c.date_created, s.slug AS skill_slug, s.name AS skill_name FROM listening_clips c
 				JOIN source_videos sv ON sv.id = c.source_video_id
 				JOIN listening_lessons l ON l.id = c.lesson_id
 				JOIN listening_skills s ON s.id = l.skill_id
@@ -128,6 +130,7 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { can_edit: !!req.accountability.admin, default_price: BANK.price, videos: rows.map((r: any) => ({
 			id: r.id, short_id: r.short_id, youtube_id: r.youtube_video_id, title: r.title, video_title: r.video_title || '', channel: r.channel_name || '', status: r.status, is_premium: !!r.is_premium, price_xu: r.price_xu, sort: r.sort,
 			thumbnail: r.thumbnail_url || `https://i.ytimg.com/vi/${r.youtube_video_id}/hqdefault.jpg`, total: r.total, hidden: r.hidden,
+			added_at: r.added_at, rules: r.rules,
 		})) } });
 	}));
 
@@ -154,10 +157,52 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { id: placed.id } });
 	}));
 
+	/** The listening question of a bank sentence: the question per language, the right and wrong answers */
+	router.put('/admin/practice/clips/:id/question', staff(async (req, res) => {
+		if (!req.accountability.admin) return res.status(403).json({ success: false, message: 'Admins only' });
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
+		const line = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+		const answer = line(req.body?.answer, 120);
+		const wrong: string[] = (Array.isArray(req.body?.wrong) ? req.body.wrong : []).map((w: unknown) => line(w, 120)).filter(Boolean).slice(0, 3);
+		const questions = Object.entries(req.body?.questions || {})
+			.map(([lang, q]) => ({ clip_id: id, lang, question: line(q, 200) }))
+			.filter((q) => /^[a-z]{2}-[A-Z]{2}$/.test(q.lang) && q.question);
+		if (!questions.length || !answer || !wrong.length) return res.status(400).json({ success: false, message: 'Cần câu hỏi, đáp án đúng và ít nhất một đáp án sai' });
+		const found = await database.transaction(async (trx: any) => {
+			const n = await trx('listening_clips').where('id', id).update({ answer, choices: JSON.stringify(wrong), answer_format: 'choice', date_updated: trx.fn.now() });
+			if (!n) return false;
+			await trx('listening_clip_questions').where('clip_id', id).del();
+			await trx('listening_clip_questions').insert(questions);
+			return true;
+		});
+		return found ? res.json({ success: true }) : res.status(404).json({ success: false, message: 'Not found' });
+	}));
+
+	/** Every listening question of the bank in one list, newest first (before /:id, which would match it) */
+	router.get('/admin/practice/questions', staff(async (req, res) => {
+		const { rows } = await database.raw(`
+			SELECT c.id, c.transcript, c.answer, c.choices, c.difficulty, c.start_time, c.end_time, c.date_created,
+				sv.youtube_video_id, sv.title AS video_title, (h.clip_id IS NOT NULL) AS hidden,
+				json_object_agg(q.lang, q.question) AS questions
+			FROM listening_clip_questions q
+			JOIN listening_clips c ON c.id = q.clip_id
+			JOIN source_videos sv ON sv.id = c.source_video_id
+			LEFT JOIN practice_hidden_clips h ON h.clip_id = c.id
+			GROUP BY c.id, sv.id, h.clip_id
+			ORDER BY c.date_created DESC, c.sort, c.id`);
+		return res.json({ success: true, data: { can_edit: !!req.accountability.admin, clips: rows.map((r: any) => ({
+			id: r.id, questions: r.questions, answer: r.answer || '', wrong: Array.isArray(r.choices) ? r.choices : [],
+			text: String(r.transcript || '').replace(/[[\]]/g, ''), difficulty: r.difficulty, hidden: !!r.hidden,
+			youtube_id: r.youtube_video_id, video_title: r.video_title || '', start: Number(r.start_time), end: Number(r.end_time), added_at: r.date_created,
+		})) } });
+	}));
+
 	router.get('/admin/practice/:id', staff(async (req, res) => {
 		if (!UUID_RE.test(req.params.id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const { rows } = await database.raw(`
-			SELECT c.id, c.transcript, c.answer, c.difficulty, c.start_time, s.name AS rule, s.id AS skill_id, l.id AS lesson_id, l.text AS lesson_text, l.kind AS lesson_kind, (h.clip_id IS NOT NULL) AS hidden
+			SELECT c.id, c.transcript, c.answer, c.difficulty, c.start_time, s.name AS rule, s.id AS skill_id, l.id AS lesson_id, l.text AS lesson_text, l.kind AS lesson_kind, (h.clip_id IS NOT NULL) AS hidden, c.choices,
+				(SELECT json_object_agg(q.lang, q.question) FROM listening_clip_questions q WHERE q.clip_id = c.id) AS questions
 			FROM practice_videos p
 			JOIN source_videos sv ON sv.id = p.source_video_id
 			JOIN listening_clips c ON c.source_video_id = sv.id
@@ -169,6 +214,7 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { clips: rows.map((r: any) => ({
 			id: r.id, text: String(r.transcript || '').replace(/[[\]]/g, ''), answer: r.answer || (String(r.transcript || '').match(/\[([^\]]+)\]/)?.[1] ?? ''),
 			difficulty: r.difficulty, rule: r.rule, hidden: !!r.hidden,
+			questions: r.questions || null, wrong: Array.isArray(r.choices) ? r.choices : [],
 			/** Cut for the bank: edited and deleted here; else it belongs to a lesson */
 			own: r.lesson_kind === 'bank', skill_id: r.skill_id, lesson_id: r.lesson_id, lesson_text: r.lesson_text,
 		})) } });

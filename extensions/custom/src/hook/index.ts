@@ -1,3 +1,4 @@
+import { rankWindows } from '../lib/levelTest';
 import { defineHook } from '@directus/extensions-sdk';
 import { registerSepayRawBody } from './sepayRawBody';
 import { registerLessonReadyCheck } from './lessonReadyCheck';
@@ -35,6 +36,16 @@ export default defineHook((registerEvents, context) => {
 
 	// Kim cương: totals per day for the admin stats + ledger check, at 03:00 Vietnam time (lib/coinLedger.ts)
 	registerEvents.schedule('40 * * * *', async () => { await nightlyCoinJob(context.database, notifyAdmin, context.logger); });
+
+	// Level system: the shared index of graded places follows the content (new, changed, unpublished; migration 2027-02-01)
+	registerEvents.schedule('*/10 * * * *', async () => {
+		await context.database.raw('SELECT learn_index_sync()').catch((e: any) => context.logger?.error?.(`[level] index sync failed: ${String(e)}`));
+	});
+
+	// Weekly test: "Top x%" once a window is closed (lib/levelTest.ts)
+	registerEvents.schedule('20 * * * *', async () => {
+		await rankWindows(context.database).catch((e: any) => context.logger?.error?.(`[level] ranking failed: ${String(e)}`));
+	});
 
 	// "The word in other videos": pick the lines of common words again, Mondays 03:30 Vietnam time (a few minutes
 	// of database work; migration 2027-01-15)

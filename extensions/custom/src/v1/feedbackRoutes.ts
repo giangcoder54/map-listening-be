@@ -25,6 +25,7 @@ import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { verifyTurnstile } from '../lib/turnstile';
+import { notify } from '../lib/notify';
 
 const ANON_ID_RE = /^[A-Za-z0-9-]{16,64}$/;
 export const FEEDBACK_TAGS = ['too_hard', 'too_easy', 'wrong_answer', 'subtitle_off', 'unclear_explanation', 'video_issue'] as const;
@@ -128,7 +129,7 @@ export function registerFeedbackRoutes(router: any, context: any) {
 					.leftJoin('listening_skills as s', 's.id', 'l.skill_id')
 					.leftJoin('directus_users as u', 'u.id', 'f.user_id')
 					.select(
-						'f.id', 'f.rating', 'f.tags', 'f.comment', 'f.score', 'f.locale', 'f.status', 'f.featured', 'f.featured_name', 'f.date_created', 'f.date_updated',
+						'f.id', 'f.rating', 'f.tags', 'f.comment', 'f.score', 'f.locale', 'f.status', 'f.featured', 'f.featured_name', 'f.reply', 'f.user_id', 'f.date_created', 'f.date_updated',
 						'l.id as lesson_id', 'l.text as lesson_text', 'l.short_id', 's.name as skill_name',
 						'u.email', 'u.first_name', 'u.last_name',
 					)
@@ -332,6 +333,11 @@ export function registerFeedbackRoutes(router: any, context: any) {
 		if (body.status === 'new' || body.status === 'done') patch.status = body.status;
 		if (typeof body.featured === 'boolean') patch.featured = body.featured;
 		if (typeof body.featured_name === 'string') patch.featured_name = body.featured_name.trim().slice(0, 60) || null;
+		// The answer to the learner: a new text sends it (again), an empty one takes it back
+		if (typeof body.reply === 'string') {
+			patch.reply = body.reply.trim().slice(0, 300) || null;
+			if (patch.reply) patch.status = 'done';
+		}
 		if (!UUID_RE.test(id) || !Object.keys(patch).length) return res.status(400).json({ success: false, message: 'Invalid' });
 		try {
 			// Only a good rating with a comment can go on the landing page
@@ -343,6 +349,13 @@ export function registerFeedbackRoutes(router: any, context: any) {
 			// date_updated moves with the status (as before); picking a quote alone leaves it, it is not new feedback
 			if (patch.status) patch.date_updated = database.fn.now();
 			const n = await database('listening_feedback').where({ id }).update(patch);
+			if (n && 'reply' in patch) {
+				const row = await database('listening_feedback as f').join('listening_lessons as l', 'l.id', 'f.lesson_id').where('f.id', id).first('f.user_id', 'l.short_id');
+				if (row?.user_id) {
+					await database('notifications').where({ user_id: row.user_id, dedupe_key: `reply:${id}` }).del();
+					if (patch.reply) await notify(database, row.user_id, 'feedback_reply', `reply:${id}`, { message: String(patch.reply), lesson: row.short_id });
+				}
+			}
 			return n ? res.json({ success: true }) : res.status(404).json({ success: false, message: 'Not found' });
 		} catch (error) {
 			return fail(res, 'Update', error);

@@ -33,7 +33,7 @@ while IFS= read -r f || [ -n "$f" ]; do
 	if [ "$DRY" = 1 ]; then echo "would run: $f"; continue; fi
 	echo "-> $f"
 	psqlc < "database/migrations/$f" >/dev/null
-	psqlc -c "INSERT INTO schema_migrations (name, applied_by) VALUES ('$f', 'migrate.sh') ON CONFLICT (name) DO NOTHING"
+	psqlc -c "INSERT INTO schema_migrations (name, applied_by) VALUES ('$f', 'migrate.sh') ON CONFLICT (name) DO NOTHING" </dev/null
 done < database/deploy/migration-order.txt
 
 [ "$n" = 0 ] && echo "Nothing to run: every migration in migration-order.txt is applied." || echo "$n migration(s) $([ "$DRY" = 1 ] && echo 'waiting' || echo 'applied')."

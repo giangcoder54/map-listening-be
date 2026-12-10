@@ -1,0 +1,57 @@
+/**
+ * The Level path (web repo src/services/levelService.ts is the contract). Signed-in learners only.
+ *
+ *   GET  /level/today
+ *   GET  /level/session/:id
+ *   POST /level/session/:id/answer   { question_id, option_id, listens }
+ *   POST /level/session/:id/stage    { stage }
+ *   POST /level/session/:id/finish
+ *   POST /level/session/:id/feel     { feel: easy | ok | hard }
+ *   POST /level/extra                one more session today, paid
+ *   POST /level/move-down            the learner agrees the level is too high
+ *   GET  /level/test                 POST /level/test/skip
+ *   POST /level/test/start           POST /level/test/buy
+ *   POST /level/test/:id/answer      { question_id, option_id, listens }
+ *   POST /level/test/:id/submit      GET /level/test/:id/result
+ */
+import { UUID_RE } from '../lib/lessons';
+import { langOf } from '../lib/extensive';
+import { LevelError } from '../lib/levelQuestions';
+import { extraSession, finishSession, getSession, saveAnswer, saveFeel, saveStage, today } from '../lib/levelSession';
+import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/levelTest';
+
+export function registerLevelRoutes(router: any, context: any) {
+	const { database, logger } = context;
+	type Handler = (userId: string, req: any, lang: string) => Promise<unknown>;
+	const route = (what: string, handler: Handler) => async (req: any, res: any) => {
+		const userId: string | null = req.accountability?.user ?? null;
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		if (req.params?.id && !UUID_RE.test(String(req.params.id))) return res.status(404).json({ success: false, code: 'NOT_FOUND' });
+		try {
+			const data = await handler(userId, req, langOf(req.query?.lang ?? req.body?.lang));
+			return res.json({ success: true, data: data ?? null });
+		} catch (error: any) {
+			if (error instanceof LevelError) return res.status(error.status).json({ success: false, code: error.code });
+			logger?.error?.(`[level] ${what} failed: ${String(error?.stack || error)}`);
+			return res.status(500).json({ success: false, message: 'Server error' });
+		}
+	};
+	const id = (req: any) => String(req.params.id);
+
+	router.get('/level/today', route('today', (u, _req, lang) => today(database, u, lang)));
+	router.get('/level/session/:id', route('session', (u, req, lang) => getSession(database, u, id(req), lang)));
+	router.post('/level/session/:id/answer', route('answer', (u, req) => saveAnswer(database, u, id(req), req.body || {})));
+	router.post('/level/session/:id/stage', route('stage', (u, req) => saveStage(database, u, id(req), Math.round(Number(req.body?.stage)))));
+	router.post('/level/session/:id/finish', route('finish', (u, req, lang) => finishSession(database, u, id(req), lang)));
+	router.post('/level/session/:id/feel', route('feel', (u, req) => saveFeel(database, u, id(req), req.body?.feel)));
+
+	router.post('/level/extra', route('extra', (u) => extraSession(database, u)));
+	router.post('/level/move-down', route('move down', (u) => moveDown(database, u)));
+	router.post('/level/test/skip', route('test skip', (u, _req, lang) => skipTest(database, u, lang)));
+	router.get('/level/test', route('test', (u) => testInfo(database, u)));
+	router.post('/level/test/start', route('test start', (u, _req, lang) => startTest(database, u, lang)));
+	router.post('/level/test/buy', route('test buy', (u, _req, lang) => buyTest(database, u, lang)));
+	router.post('/level/test/:id/answer', route('test answer', (u, req) => saveTestAnswer(database, u, id(req), req.body || {})));
+	router.post('/level/test/:id/submit', route('test submit', (u, req, lang) => submitTest(database, u, id(req), lang)));
+	router.get('/level/test/:id/result', route('test result', (u, req, lang) => testResult(database, u, id(req), lang)));
+}

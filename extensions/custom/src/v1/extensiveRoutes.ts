@@ -31,6 +31,8 @@ import { MAX_FREEZES, recordPractice, vnDay } from '../lib/xp';
 import { addStudySeconds } from '../lib/studyTime';
 import { interestOf, rankAll, topicsParam } from '../lib/recommend';
 import { elGoes, sharedCards } from '../lib/lessonCards';
+import { applyEvidence } from '../lib/evidence';
+import { recordAnswers } from '../lib/ability';
 
 const KEY_RE = /^[a-z0-9]{8}$/;
 
@@ -220,6 +222,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			id: l.id, short_id: l.short_id, title: pickOr(tr, 'title', l.title), level: l.level, topic: l.topic, intro: pickOr(tr, 'intro', l.intro), listen_for: pickOr(tr, 'listen_for', l.listen_for),
 			channel: l.channel_name, video_title: l.video_title, video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms,
 			is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,
+			preview_questions: !!l.preview_questions,
 			// A locked lesson shows its parts only: no question until it is open to this learner
 			segments: segments.map((s: any) => ({ n: s.n, start: s.start_ms, end: s.end_ms, questions: locked ? [] : questions.filter((x: any) => x.segment_id === s.id).map(q) })),
 			final: final && !locked ? q(final) : null,
@@ -345,6 +348,9 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			const move = await moveAfter(trx, userId, row.level, { id: a.id, level: a.level, ratio: total ? right / total : 0, rating });
 			const after = Math.min(10, Math.max(1, row.level + move));
 			await trx('el_attempts').where('id', a.id).update({ move });
+			// Each question answered is one place of "understanding": right or wrong (MEANING), at the lesson's level on the 1-9 scale
+			const places = Object.values(answers).map((x: any) => ({ group: 'MEANING', family: 'M1' as string | null, value: (x?.right ? 1 : 0) as 0 | 1, itemLevel: Math.min(9, lesson.level || 1), wpm: null, accent: 'us' }));
+			if (places.length) await trx.transaction((t: any) => applyEvidence(t, userId, 'el', a.id, places)).catch(() => null); // a savepoint: a failure here never undoes the finish
 			if (move) {
 				const history = [...(row.history || []), { at: new Date().toISOString(), from: row.level, to: after, attempt: a.id }].slice(-50);
 				await trx('el_levels').where('user_id', userId).update({ level: after, source: 'moved', history: JSON.stringify(history), date_updated: trx.fn.now() });
@@ -355,6 +361,9 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		let xp = 0;
 		let gems = 0;
 		if (!result.again) {
+			// Level system: each question is a place of the shared index; a failure here never blocks finishing
+			await recordAnswers(database, userId, Object.entries(answers).map(([id, x]: [string, any]) => ({ item: { source: 'el_question' as const, sourceId: id }, right: !!x?.right, assisted: !!a.subs_used })))
+				.catch((e: any) => logger?.error?.(`[level] el answers: ${e?.message}`));
 			const first = !(await database('el_attempts').where({ user_id: userId, lesson_id: a.lesson_id }).whereNotNull('finished_at').whereNot('id', a.id).first());
 			await addStudySeconds(database, userId, listened);
 			const won = await recordPractice(database, userId, {

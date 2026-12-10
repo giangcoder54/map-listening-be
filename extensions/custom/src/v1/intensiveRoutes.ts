@@ -33,6 +33,8 @@
  *
  * Guests can play free passages; nothing is saved for them.
  */
+import { applyEvidence, intensiveAnswers, intensiveEvidence } from '../lib/evidence';
+import { recordAnswers } from '../lib/ability';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { dueReviews } from '../lib/reviewDue';
 import { subsOfLines } from '../lib/lines';
@@ -738,6 +740,9 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!a.finished_at && (await database('il_attempts').where('id', a.id).whereNull('finished_at').update({ finished_at: database.fn.now() }))) {
 			const first = !(await database('il_attempts').where({ user_id: userId, lesson_id: a.lesson_id }).whereNotNull('finished_at').whereNot('id', a.id).first());
 			firstTime = first;
+			// What the passage showed about this learner's ear (profile_evidence); a failure here never blocks finishing
+			try { await applyEvidence(database, userId, 'il', a.id, await intensiveEvidence(database, a.id, a.lesson_id)); } catch (e: any) { logger?.error?.(`[diag] il evidence: ${e?.message}`); }
+			try { await recordAnswers(database, userId, await intensiveAnswers(database, a.id, a.lesson_id)); } catch (e: any) { logger?.error?.(`[level] il answers: ${e?.message}`); }
 			const won = await recordPractice(database, userId, {
 				attempts: sentences.size,
 				xp: first

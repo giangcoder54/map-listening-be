@@ -5,11 +5,11 @@
  */
 import { vnDay } from './days';
 
-export const KINDS = ['word', 'pattern', 'pair', 'spell', 'sentence', 'form'] as const;
+export const KINDS = ['word', 'pattern', 'pair', 'spell', 'sentence', 'form', 'clip'] as const;
 export type Kind = (typeof KINDS)[number];
 /** The most of each kind in one session, so no kind crowds the rest out */
-export const CAP: Record<Kind, number> = { word: 10, pattern: 8, pair: 6, spell: 3, sentence: 5, form: 5 };
-export const SECONDS: Record<Kind, number> = { word: 12, pattern: 12, pair: 8, spell: 12, sentence: 15, form: 15 };
+export const CAP: Record<Kind, number> = { word: 10, pattern: 8, pair: 6, spell: 3, sentence: 5, form: 5, clip: 5 };
+export const SECONDS: Record<Kind, number> = { word: 12, pattern: 12, pair: 8, spell: 12, sentence: 15, form: 15, clip: 15 };
 
 export async function dueReviews(database: any, userId: string): Promise<number> {
 	const row = await database('review_cards').where('user_id', userId).where('due', '<=', database.fn.now()).whereNull('suspended_at').count('* as n').first();

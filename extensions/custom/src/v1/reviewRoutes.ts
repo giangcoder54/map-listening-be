@@ -190,7 +190,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		const focus = String(row.focus_text || '').trim() || null;
 		const target = targetOf({ answer, focus });
 		const own = wrongOf(row);
-		const wrong = (own.length ? own : mixUps(target)).filter((w: string) => w.toLowerCase() !== target.toLowerCase());
+		// a 'sentence' clip keeps loose words to build the sentence with, not whole wrong answers: it is typed
+		const wrong = (row.challenge_mode === 'sentence' ? [] : own.length ? own : mixUps(target)).filter((w: string) => w.toLowerCase() !== target.toLowerCase());
 		return { row, target, wrong, lesson };
 	};
 
@@ -199,10 +200,11 @@ export function registerReviewRoutes(router: any, context: any) {
 	 *  sentence  0 hear it, choose the sentence       1 hear it, type it (first letters given)   2+ hear it, type it */
 	const exercise = async (kind: Kind, r: any, _userId: string, lang: string) => {
 		const streak = Number(r.right_streak) || 0;
-		const id = (kind === 'sentence' ? r.sentence_id : kind === 'form' ? r.lesson_id : r.id) as string;
+		const id = (kind === 'sentence' ? r.sentence_id : kind === 'form' ? r.lesson_id : kind === 'clip' ? r.clip_id : r.id) as string;
 		const base = { kind, id, streak };
-		if (kind === 'form') {
-			const picked = await formClip(id);
+		// form: any clip of the lesson · clip: the one clip that was missed
+		if (kind === 'form' || kind === 'clip') {
+			const picked = kind === 'clip' ? await formClip(r.lesson_id, id) : await formClip(id);
 			if (!picked) return null;
 			const { row, target, wrong } = picked;
 			const plain = String(row.transcript || '').replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim();
@@ -277,6 +279,11 @@ export function registerReviewRoutes(router: any, context: any) {
 	 *  (a word, a pattern...). `id` is the content's id; a sentence card has `sentence_id`, a form card `lesson_id`. */
 	const withContent = async (kind: Kind, cards: any[]) => {
 		const table = CONTENT[kind];
+		if (kind === 'clip') {
+			const rows = cards.length ? await database('listening_clips').whereIn('id', cards.map((c) => c.ref_id)).select('id', 'lesson_id') : [];
+			const lessonOf = new Map<string, string>(rows.map((x: any) => [x.id, x.lesson_id]));
+			return cards.flatMap((c) => (lessonOf.get(c.ref_id) ? [{ ...c, clip_id: c.ref_id, lesson_id: lessonOf.get(c.ref_id) }] : []));
+		}
 		const rows = table && cards.length ? await database(table).whereIn('id', cards.map((c) => c.ref_id)) : [];
 		const byId = new Map<string, any>(rows.map((r: any) => [r.id, r]));
 		return cards.flatMap((c) => {
@@ -405,8 +412,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		if (kind === 'sentence' && !choice && sentenceRow && typedRaw) { marked = diffWords(sentenceRow.text, typedRaw); correct = isRight(marked); }
 		else if (kind === 'sentence' && !choice) correct = !!req.body?.gotit;
 		else if (choice) correct = tag(id, choice) === String(req.body?.token || '');
-		else if (kind === 'form') {
-			const f = await formClip(id, UUID_RE.test(String(req.body?.ref || '')) ? String(req.body.ref) : '__none__');
+		else if (kind === 'form' || kind === 'clip') {
+			const f = kind === 'clip' ? await formClip(r.lesson_id, id) : await formClip(id, UUID_RE.test(String(req.body?.ref || '')) ? String(req.body.ref) : '__none__');
 			correct = !!f && sameAll(tokens(f.target), { exact: false });
 			formInfo = f;
 		}
@@ -430,7 +437,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		await database('review_log').insert({ user_id: userId, card_kind: kind, card_id: id, rating: grade, answer: (choice || typed.join(' ') || (req.body?.gotit ? 'got it' : 'not yet')).slice(0, 80), review_duration: Number.isFinite(Number(req.body?.ms)) ? Math.max(0, Math.min(600000, Math.round(Number(req.body.ms)))) : null });
 		const won = await recordPractice(database, userId, {
 			attempts: 1,
-			xp: correct ? { reason: kind === 'word' ? 'word_review' : kind === 'form' ? 'review' : 'intensive_review', dedupe: `daily:${kind}:${id}:${vnDay()}`, lessonId: null } : null,
+			xp: correct ? { reason: kind === 'word' ? 'word_review' : kind === 'form' || kind === 'clip' ? 'review' : 'intensive_review', dedupe: `daily:${kind}:${id}:${vnDay()}`, lessonId: null } : null,
 		});
 		// What the learner sees after answering: how it is really said, the meaning, the sentence
 		let reveal: Record<string, unknown> = {};
@@ -438,7 +445,9 @@ export function registerReviewRoutes(router: any, context: any) {
 			const found = await meaningFor(database, r.word, clean(req.body?.lang, 8) || 'vi');
 			reveal = { shown: r.shown, meaning: found?.meaning || r.meaning, ipa: cleanIpa(r.ipa) || (await fromDict(r.word, clean(req.body?.lang, 8) || 'vi')).ipa, answers: [r.shown, found?.short, r.meaning ? shorten(String(r.meaning)) : null].filter(Boolean) };
 		}
-		else if (kind === 'form') {
+		else if (kind === 'form' || kind === 'clip') {
+			// a picked answer never loaded the clip
+			if (!formInfo) formInfo = kind === 'clip' ? await formClip(r.lesson_id, id) : await formClip(id, UUID_RE.test(String(req.body?.ref || '')) ? String(req.body.ref) : '__none__');
 			const row = formInfo?.row;
 			// Only the phrase and what it means: no respelling, no rule. The meaning is looked up for the whole phrase only (the first word alone would give a wrong sense).
 			const lang = clean(req.body?.lang, 8) || 'vi';

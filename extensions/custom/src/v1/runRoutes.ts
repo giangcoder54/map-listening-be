@@ -29,6 +29,7 @@ import {
 import { REVIEW } from '../lib/review';
 import { COIN, CoinError, buyFreeze, earnCoins, payRetest, streakDayXu, unlockLesson, walletOf, type CoinReason } from '../lib/coins';
 import { MAX_FREEZES, goalRunOf, lessonXp, recordPractice, vnDay, DEFAULT_GOAL } from '../lib/xp';
+import { recordAnswers } from '../lib/ability';
 import { mixUps } from '../lib/mixups';
 import { mistakeOf, type Mistake } from '../lib/mistakes';
 import { normalizeAnswer } from './engagementRoutes';
@@ -96,7 +97,11 @@ async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, answerMo
 			tiles: format === 'bank' ? tilesFor(clip, wrong) : null,
 			focus: clip.focus,
 		};
-		const asked = item.result ? shown : { ...maskForAsk(shown, format), translations: null, sounds_like: null, media: null };
+		// A listening question: nothing said is shown before the answer, only the question and the choices
+		const hidden = row.questions
+			? { ...shown, answer: null, focus: null, transcript: null, cues: null, lines: null }
+			: maskForAsk(shown, format);
+		const asked = item.result ? shown : { ...hidden, translations: null, sounds_like: null, media: null };
 		return {
 			index,
 			phase: item.phase,
@@ -104,6 +109,7 @@ async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, answerMo
 			result: item.result || null,
 			tries: item.tries || 0,
 			clip: asked,
+			questions: (row.questions || null) as Record<string, string> | null,
 			// Ngôi sao: what the question is worth, and whether it can take a star now (lib/stars.ts)
 			// A star only on the clips the team marked (listening_clips.star_on); value = won when right, lose = lost when wrong
 			...(() => { const s = starStakes(row, format); return { value: s.win, lose: s.lose }; })(),
@@ -554,6 +560,8 @@ export function registerRunRoutes(router: any, context: any) {
 				// A wrong typed answer with a heart left: tried again, the answer not shown yet
 				const tries = (Number(item.tries) || 0) + 1;
 				const again = !correct && !hint && !starWorth && tries < triesFor(run.mode, item.format, item.phase);
+				// Level system: only the first try at a clip says what the ear got (a review is a memory, not a new place)
+				const record = tries === 1 ? { clipId: item.clip_id, right: correct, assisted: hint || body.slow === true || run.mode === 'review' } : null;
 				const attempt = (final: boolean) => learner.userId && trx('listening_attempts').insert({
 					id: trx.raw('gen_random_uuid()'), user_id: learner.userId, clip_id: item.clip_id, lesson_id: lessonId,
 					answer: hint ? '[REVEALED]' : given, is_correct: correct, attempt_number: tries, listen_count: listens,
@@ -567,7 +575,7 @@ export function registerRunRoutes(router: any, context: any) {
 					await trx('listening_runs').where('id', run.id).update({ items: JSON.stringify(items), date_updated: trx.fn.now() });
 					await attempt(false);
 					return {
-						status: 200 as const, again: true, lessonId: lessonId as string, first: false,
+						status: 200 as const, again: true, lessonId: lessonId as string, first: false, record,
 						data: { correct: false, again: true, hearts: triesFor(run.mode, item.format, item.phase) - tries, position, total: items.length, mistake },
 					};
 				}
@@ -597,7 +605,7 @@ export function registerRunRoutes(router: any, context: any) {
 				if (star && shieldRow && star.shield_used) await useItem(trx, shieldRow.id);
 				return {
 					// The lesson learned (a review lesson's items come from the lessons it reviews)
-					status: 200 as const, again: false, lessonId: (run.mode === 'learn' ? run.lesson_id : lessonId) as string, first: position === 0 && run.mode === 'learn',
+					status: 200 as const, again: false, lessonId: (run.mode === 'learn' ? run.lesson_id : lessonId) as string, first: position === 0 && run.mode === 'learn', record,
 					mode: run.mode as Mode, clipRow, clipLessonId: lessonId as string, lessonText: lessonRow.text as string, answerMode: lessonRow.answer_mode,
 					premiumLesson: !!lessonRow.is_premium, phase: item.phase as string, hinted: hint, listensUsed: listens,
 					upcoming: items.filter((it, i) => i > position && !it.result).map((it) => it.clip_id),
@@ -624,6 +632,12 @@ export function registerRunRoutes(router: any, context: any) {
 			});
 			if (out.status === 404) return res.status(404).json({ success: false, message: 'Run not found' });
 			if (out.status === 409) return res.status(409).json({ success: false, code: out.code, position: (out as any).position });
+
+			// A failure here never loses the answer
+			if (learner.userId && out.record) {
+				await recordAnswers(database, learner.userId, [{ item: { source: 'clip', sourceId: out.record.clipId }, right: out.record.right, assisted: out.record.assisted }])
+					.catch((e: any) => logger?.error?.(`[level] clip answer: ${e?.message}`));
+			}
 
 			// A practice day (the streak); a learner counted once per lesson
 			if (out.again) return res.json({ success: true, data: out.data });

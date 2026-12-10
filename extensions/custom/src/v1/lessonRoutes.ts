@@ -31,6 +31,8 @@ export async function readClips(database: any, lessonIds: string[]) {
 			'c.explanation_image', 'c.explanation_video', 'c.answer_format', 'c.choices', 'c.star_on', 'c.star_win', 'c.star_lose',
 			'sv.id as video_id', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.thumbnail_url',
 			'c.cues',
+			// A clip asked as a listening question, per language (listening_clip_questions)
+			database.raw(`(SELECT json_object_agg(q.lang, q.question) FROM listening_clip_questions q WHERE q.clip_id = c.id) AS questions`),
 			// Clips saved before cues: the lines of the video's transcript (ms) said in the segment
 			database.raw(`CASE WHEN c.cues IS NULL AND jsonb_typeof(sv.transcript) = 'array' AND c.start_time IS NOT NULL AND c.end_time IS NOT NULL
 				THEN jsonb_path_query_array(sv.transcript, ?::jsonpath,

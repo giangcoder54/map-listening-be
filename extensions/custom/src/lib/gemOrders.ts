@@ -7,6 +7,7 @@
  * hook when an admin publishes the order by hand).
  */
 import { CoinError, earnCoins, lockPurse, takeBack } from './coins';
+import { notify } from './notify';
 
 export type Pack = { code: string; price_vnd: number; coins: number; bonus_pct: number; first_mult: number; active: boolean; sort: number };
 
@@ -69,6 +70,7 @@ export async function creditCoinOrder(db: any, orderId: string) {
 		const earlier = await trx('coin_events').where({ user_id: userId, reason: 'purchase' }).first('id');
 		if (!earlier && pack && Number(pack.first_mult) > 1) amount = Math.round(amount * Number(pack.first_mult));
 		const r = await earnCoins(trx, userId, { reason: 'purchase', amount, dedupe: `purchase:${orderId}`, meta: { order_id: orderId, pack: order.pack_code || null, first: !earlier } });
+		if (r.added) await notify(trx, userId, 'gems_added', `purchase:${orderId}`, { coins: r.added, order_id: orderId });
 		return { added: r.added, reason: r.added ? ('credited' as const) : ('already' as const), balance: r.coins };
 	});
 }
@@ -84,6 +86,7 @@ export async function chargebackCoinOrder(db: any, orderId: string) {
 	if (!paid) throw new CoinError('NOT_LOCKED');
 	const r = await takeBack(db, order.user, Number(paid.amount), 'chargeback', `chargeback:${orderId}`, { order_id: orderId });
 	await db('purchase_histories').where('id', orderId).update({ status: 'refunded' });
+	await notify(db, order.user, 'gems_removed', `chargeback:${orderId}`, { coins: Number(paid.amount), order_id: orderId }).catch(() => {});
 	await db('directus_users').where('id', order.user).update({ gems_flagged: true }).catch(() => {});
 	return r;
 }
