@@ -140,6 +140,44 @@ async function candidates(db: Db, userId: string, o: PickOpts, rules: LevelRules
 	return res.rows;
 }
 
+type Missed = Picked & { family: string; skill_id: string | null; format: string; level: number };
+
+/**
+ * Review: places missed on an earlier day, the longest waiting first. Each is heard on ANOTHER clip of the same
+ * skill, one never met (same rule, then same format, then nearest level), so the learner trains the ear and not
+ * the memory of one question. With no such clip, the missed one comes back itself.
+ * (The FSRS cards of review_cards keep their own page until the session can show words and dictation.)
+ */
+async function pickReview(db: Db, userId: string, n: number, taken: Taken, rules: LevelRules) {
+	const missed: Missed[] = await db('learn_item_seen as m').join('learn_items as i', 'i.id', 'm.item_id').join('learn_passages as p', 'p.id', 'i.passage_id')
+		.where({ 'm.user_id': userId, 'm.in_test': false, 'i.active': true, 'i.state': 'practice' }).where('m.owed', '>', 0)
+		.whereRaw(`(m.owed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ?`, [vnDay()])
+		.whereRaw(PLAYABLE).orderBy('m.owed_at').limit(n)
+		.select('i.id', 'i.family', 'i.skill_id', 'i.format', 'i.level', 'p.source_video_id as video', 'p.start_ms as start', 'p.end_ms as end');
+	const items: string[] = [];
+	const of: Record<string, string> = {};
+	for (const m of missed) {
+		const twins = await db.raw(`
+			SELECT i.id, i.family, p.source_video_id AS video, p.start_ms AS start, p.end_ms AS "end"
+			FROM learn_items i JOIN learn_passages p ON p.id = i.passage_id
+			WHERE i.active AND i.state = 'practice' AND p.pool = 'practice'
+				AND i.family = ? AND i.level BETWEEN ? AND ?
+				AND ${PLAYABLE}
+				AND NOT EXISTS (SELECT 1 FROM learn_item_seen x WHERE x.user_id = ? AND x.item_id = i.id)
+				AND NOT EXISTS (
+					SELECT 1 FROM learn_item_seen s JOIN learn_passages sp ON sp.id = s.passage_id
+					WHERE s.user_id = ? AND s.seen_at > now() - make_interval(days => ?)
+						AND sp.source_video_id = p.source_video_id AND sp.start_ms < p.end_ms AND sp.end_ms > p.start_ms)
+			ORDER BY (i.skill_id IS NOT DISTINCT FROM ?::uuid) DESC, (i.format = ?) DESC, abs(i.level - ?), random()
+			LIMIT 30`,
+			[m.family, m.level - 1, m.level + 1, userId, userId, rules.seen_days, m.skill_id, m.format, m.level]);
+		const twin = (twins.rows as Picked[]).find((c) => taken.add(c));
+		if (twin) { items.push(twin.id); of[twin.id] = m.id; }
+		else if (taken.add(m, 99)) items.push(m.id);
+	}
+	return { items, of };
+}
+
 /** Up to n items: own level first with a share one level up, then wider levels, then sister skills (same D / M / V) */
 async function pick(db: Db, userId: string, level: number, families: string[], n: number, stretch: number, taken: Taken, rules: LevelRules, perPassage = 1): Promise<string[]> {
 	const out: string[] = [];
@@ -203,6 +241,8 @@ async function stretchShare(db: Db, userId: string, rules: LevelRules) {
 
 export type Stage = {
 	key: 'review' | 'words' | 'focus' | 'mix' | 'main'; family?: string; format?: string; items: string[]
+	/** review only: the missed item a shown one stands in for, by shown item id */
+	of?: Record<string, string>
 	/** by item id */
 	answers?: Record<string, { option: string; right: boolean; listens: number }>
 	done_at?: string; right?: number; total?: number
@@ -250,13 +290,8 @@ export async function planSession(db: Db, userId: string, opts: { extra?: boolea
 		for (const u of used.rows) taken.add(u, 99);
 
 		const stages: Stage[] = [];
-		// Review: places missed on an earlier day, the oldest first. (The FSRS cards of review_cards keep their own page
-		// until the session can show words and dictation.)
-		const missed = (await trx('learn_item_seen as m').join('learn_items as i', 'i.id', 'm.item_id')
-			.where({ 'm.user_id': userId, 'm.last_right': false, 'm.in_test': false, 'i.active': true, 'i.state': 'practice' })
-			.whereRaw(`(m.seen_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < ?`, [vnDay()])
-			.whereRaw(PLAYABLE).orderBy('m.seen_at').limit(size.review).select('i.id')).map((x: any) => x.id);
-		if (missed.length) stages.push({ key: 'review', items: missed });
+		const review = await pickReview(trx, userId, size.review, taken, rules);
+		if (review.items.length) stages.push({ key: 'review', items: review.items, of: review.of });
 
 		const focusSize = isLong(week.focus) ? Math.ceil(size.focus / 2) : size.focus;
 		// At least a quarter of the focus stage is minimal pairs, first, when the skill has them: they train the ear for one contrast

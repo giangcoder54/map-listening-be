@@ -284,7 +284,7 @@ test('new words: five of the level, heard in a sentence, a missed one joins My w
 			const made = await questionsOf(trx, ids, 'vi-VN');
 			assert.equal(made.size, 5, `level ${level} questions`);
 			for (const q of made.values()) {
-				assert.ok(q.word && q.end > q.start && q.options.some((o) => o.id === q.answer_id));
+				assert.ok(q.word && (!q.video_id || q.end > q.start) && q.options.some((o) => o.id === q.answer_id));
 				assert.equal(new Set(q.options.map((o) => o.text.toLowerCase())).size, q.options.length);
 			}
 			// asked again it is the same question
@@ -309,5 +309,53 @@ test('minimal pairs: two words side by side, the answer is one of them', async (
 		assert.equal(q.pair, true);
 		assert.equal(q.options.length, 2);
 		assert.ok(q.prompt.includes('___') && q.options.some((o) => o.id === q.answer_id));
+	}
+});
+
+test('review: a missed question comes back as another clip of its skill, and takes 2 right days to leave', async () => {
+	const trx = await db.transaction();
+	try {
+		const user = (await trx('directus_users').first('id')).id;
+		for (const t of ['learn_item_seen', 'plan_sessions', 'plan_weeks']) await trx(t).where('user_id', user).delete();
+		await trx.raw('INSERT INTO learner_profile (user_id, level) VALUES (?, 4) ON CONFLICT (user_id) DO UPDATE SET level = 4, minutes = 20', [user]);
+		const missed = await trx('learn_items').where({ source: 'clip', active: true, state: 'practice', family: 'D2', level: 4 }).first();
+		await recordAnswers(trx, user, [{ item: { source: 'clip', sourceId: missed.source_id }, right: false }]);
+		const row = () => trx('learn_item_seen').where({ user_id: user, item_id: missed.id }).first();
+		assert.equal((await row()).owed, 2);
+		const yesterday = () => trx('learn_item_seen').where('user_id', user).update({ owed_at: trx.raw(`now() - interval '1 day'`) });
+		await yesterday();
+
+		/** a new session; returns the review question shown, answered as asked */
+		const review = async (right: boolean) => {
+			await trx('plan_sessions').where('user_id', user).delete();
+			const plan: any = await planSession(trx, user);
+			const stage = plan.session.stages.find((s: any) => s.key === 'review');
+			if (!stage) return null;
+			const shown = stage.items[0];
+			const page = await getSession(trx, user, plan.session.id, 'vi-VN');
+			const q = page.stages.flatMap((s) => s.questions).find((x) => x.id === shown)!;
+			await saveAnswer(trx, user, page.id, { question_id: q.id, option_id: right ? q.answer_id : 'none', typed: right ? q.typed?.answer : '', listens: 1 });
+			return { shown, of: stage.of[shown], family: (await trx('learn_items').where('id', shown).first()).family };
+		};
+
+		const first = (await review(false))!;
+		assert.notEqual(first.shown, missed.id, 'another clip');
+		assert.equal(first.of, missed.id);
+		assert.equal(first.family, 'D2');
+		assert.equal((await row()).owed, 2, 'wrong starts again');
+		assert.equal((await trx('learn_item_seen').where({ user_id: user, item_id: first.shown }).first()).owed, 0, 'the stand-in owes nothing');
+		assert.equal(await review(true), null, 'not twice in a day');
+
+		await yesterday();
+		const second = (await review(true))!;
+		assert.notEqual(second.shown, first.shown);
+		assert.equal((await row()).owed, 1);
+		await yesterday();
+		await review(true);
+		assert.equal((await row()).owed, 0);
+		await yesterday();
+		assert.equal(await review(true), null, 'paid off');
+	} finally {
+		await trx.rollback();
 	}
 });

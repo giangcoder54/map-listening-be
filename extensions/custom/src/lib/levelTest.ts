@@ -38,8 +38,21 @@ async function windowOf(db: Db, weekStart: string) {
 	return db('test_windows').where('week_start', weekStart).first();
 }
 
+/** The hardest passage a paper of this level may hold */
+const topOf = (level: number) => Math.min(9, level + 2);
+
 export const stockOf = async (db: Db, level: number) => Number((await db('learn_items as i').where({ 'i.active': true, 'i.state': 'test' })
-	.whereIn('i.family', db('level_skills').where('level', level).select('family')).whereBetween('i.level', [level, Math.min(9, level + 2)]).whereRaw(PLAYABLE).count('* as n').first())?.n) || 0;
+	.whereIn('i.family', db('level_skills').where('level', level).select('family')).whereBetween('i.level', [level, topOf(level)]).whereRaw(PLAYABLE).count('* as n').first())?.n) || 0;
+
+/** The level has its test (enough questions) and assemble() can still fill one with questions this learner never met */
+async function canSit(db: Db, userId: string, level: number) {
+	if ((await stockOf(db, level)) < sizeOf(level)) return false;
+	const families = [...(await familiesOfLevel(db, level)), ...(level > 1 ? await familiesOfLevel(db, level - 1) : [])];
+	const unseen = await db('learn_items as i').where({ 'i.active': true, 'i.state': 'test' }).whereIn('i.family', families).where('i.level', '<=', topOf(level)).whereRaw(PLAYABLE)
+		.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id').where('s.user_id', userId))
+		.count('* as n').first();
+	return Number(unseen?.n) >= sizeOf(level);
+}
 
 /** Where this week's test stands for the learner */
 export async function testState(db: Db, userId: string, level: number, now = new Date()) {
@@ -49,8 +62,10 @@ export async function testState(db: Db, userId: string, level: number, now = new
 		.where({ 'a.user_id': userId, 'w.week_start': weekStart, 'a.kind': 'weekly' }).whereNotNull('a.submitted_at').first('a.id');
 	const running = await db('test_attempts').where('user_id', userId).whereNull('submitted_at').orderBy('date_created', 'desc').first();
 	const inWindow = now >= t.opens && now <= t.closes;
-	const open = !!running || (!submitted && inWindow && (await stockOf(db, level)) >= sizeOf(level));
-	return { weekStart, times: t, submitted: submitted?.id ?? null, running, open };
+	const due = !running && !submitted && inWindow;
+	const enough = due && (await canSit(db, userId, level));
+	// noQuestions: it is test time but there is nothing new to ask this learner, the pages say so
+	return { weekStart, times: t, submitted: submitted?.id ?? null, running, open: !!running || enough, noQuestions: due && !enough };
 }
 
 /** Can this attempt be bought again today: last week's, not passed, Monday to Wednesday, not bought yet */
@@ -77,7 +92,7 @@ export async function testInfo(db: Db, userId: string) {
 		bar: Number(profile.bar) || 0, buy_price: buy ? buy.price : null, can_skip: placement?.kind === 'easy',
 		state: s.running || s.open ? 'open' : result ? 'taken' : 'upcoming',
 		level: profile.level, questions: sizeOf(profile.level), minutes: minutesOf(profile.level),
-		opens_at: s.times.opens.toISOString(), closes_at: s.times.closes.toISOString(), result_id: result,
+		opens_at: s.times.opens.toISOString(), closes_at: s.times.closes.toISOString(), result_id: result, no_questions: s.noQuestions,
 	};
 }
 
@@ -87,7 +102,8 @@ type TestItem = { id: string; trial?: boolean; anchor?: boolean };
 const ANCHORS = 5;
 
 /**
- * 75% on the level's skills (evenly), 25% on the level below, never an item this learner met in a test.
+ * 75% on the level's skills (evenly), 25% on the level below, never an item this learner met in a test,
+ * never a passage more than 2 levels above the learner.
  * With `week` (Saturday's test) 5 of them are the week's anchors: the same order for everyone, one skill after another.
  */
 async function assemble(db: Db, userId: string, level: number, week?: string): Promise<TestItem[]> {
@@ -99,6 +115,7 @@ async function assemble(db: Db, userId: string, level: number, week?: string): P
 		if (n <= 0 || !fams.length) return [];
 		const rows = await db('learn_items as i').where({ 'i.active': true, 'i.state': state }).whereIn('i.family', fams).whereRaw(PLAYABLE)
 			.whereNotIn('i.id', taken)
+			.where('i.level', '<=', topOf(level))
 			.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id').where('s.user_id', userId))
 			.orderByRaw('abs(i.level - ?), random()', [Math.min(9, level + 1)]).limit(n).select('i.id');
 		const ids = rows.map((r: any) => r.id as string);
@@ -111,6 +128,7 @@ async function assemble(db: Db, userId: string, level: number, week?: string): P
 	const had = new Map<string, number>();
 	if (week && families.length) {
 		const rows = await db('learn_items as i').where({ 'i.active': true, 'i.state': 'test' }).whereIn('i.family', families).whereRaw(PLAYABLE)
+			.whereBetween('i.level', [level, topOf(level)])
 			.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id').where('s.user_id', userId))
 			.orderByRaw('md5(?::text || i.id::text)', [`${week}:${level}`]).select('i.id', 'i.family');
 		for (let i = 0; anchors.size < ANCHORS && i < ANCHORS * families.length; i++) {
@@ -204,7 +222,7 @@ export async function buyOffer(db: Db, userId: string, level: number, now = new 
 	if (await db('test_attempts').where('user_id', userId).whereNull('submitted_at').first('id')) return null;
 	const taken = await db('test_attempts as a').join('test_windows as w', 'w.id', 'a.window_id')
 		.where({ 'a.user_id': userId, 'w.week_start': last }).where((q: any) => q.where('a.passed', true).orWhere('a.kind', 'extra')).first('a.id');
-	if (taken || (await stockOf(db, level)) < sizeOf(level)) return null;
+	if (taken || !(await canSit(db, userId, level))) return null;
 	const rules = await loadLevelRules(db);
 	return { price: freeBeta() ? 0 : rules.retake_price };
 }
@@ -239,7 +257,7 @@ export async function placementOffer(db: Db, userId: string, level: number): Pro
 	if (easy && level < 9) {
 		const used = await db('test_attempts').where({ user_id: userId, kind: 'skip' }).select('window_id');
 		const thisWeek = await db('test_windows').where('week_start', weekStartOf()).first('id');
-		if (used.length < SKIPS && !used.some((u: any) => u.window_id === thisWeek?.id) && (await stockOf(db, level)) >= sizeOf(level)) return { kind: 'easy' };
+		if (used.length < SKIPS && !used.some((u: any) => u.window_id === thisWeek?.id) && (await canSit(db, userId, level))) return { kind: 'easy' };
 		return null;
 	}
 	const failedBadly = !!test && test.kind === 'weekly' && new Date(test.submitted_at) > new Date(since) && Number(test.percent) < 40;

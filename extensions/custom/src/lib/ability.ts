@@ -114,7 +114,25 @@ export type Answer = {
 	right: boolean
 	/** Slow play, a hint, a second try, a review: heard, but not counted */
 	assisted?: boolean
+	/** A review answer: the missed place (learn_items.id) it pays off, itself or the one this clip stands in for */
+	repays?: string
 };
+
+/** A missed place leaves review after this many right answers, each on a different day */
+export const REVIEW_PASSES = 2;
+
+/**
+ * What review still owes. A miss outside review owes REVIEW_PASSES. A review answer counts for the place it
+ * pays off only, so a stand-in clip never gets a debt of its own: right pays one, wrong starts again.
+ * Right again outside review pays one too, when it is a later day.
+ */
+async function countOwed(db: Db, userId: string, itemId: string, a: Answer) {
+	const row = db('learn_item_seen').where({ user_id: userId, item_id: a.repays ?? itemId });
+	if (!a.right) return row.update({ owed: REVIEW_PASSES, owed_at: db.fn.now() });
+	row.where('owed', '>', 0);
+	if (!a.repays) row.whereRaw(`(owed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`);
+	return row.update({ owed: db.raw('owed - 1'), owed_at: db.fn.now() });
+}
 
 /** The one writing of results into the learner's skills. Returns how many places counted. */
 export async function recordAnswers(db: Db, userId: string, answers: Answer[], opts: { test?: boolean } = {}): Promise<{ counted: number; seen: number }> {
@@ -140,6 +158,7 @@ export async function recordAnswers(db: Db, userId: string, answers: Answer[], o
 					RETURNING (xmax = 0) AS fresh`, [userId, item.id, item.passage_id, a.right, !!opts.test]);
 				fresh = !!rows.rows[0]?.fresh;
 				seen++;
+				if (!opts.test) await countOwed(trx, userId, item.id, a);
 			}
 			const family: string | null = item?.family ?? a.family ?? null;
 			if (!fresh || a.assisted || !family || family === 'M2') continue;

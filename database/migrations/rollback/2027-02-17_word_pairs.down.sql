@@ -1,0 +1,1 @@
+ALTER TABLE lex_notes DROP COLUMN IF EXISTS pair;

@@ -1,11 +1,14 @@
 /**
  * "New words", the stage before the listening in a daily session: five words of the learner's level, each heard
- * in a real sentence, pick what it means. A missed word goes to "My words" and comes back in review.
+ * in a sentence. The page teaches it, asks what it means, then asks to type it. Every word taught goes to
+ * "My words" and comes back in review: a right guess today is not yet remembered.
  *
- * A question is one place a word is said (lex_occurrences.id) whose word has a level (lex_entries.cefr, see
+ * A question is one place of a word (lex_occurrences.id): a spot in an Extensive video, or owner_type 'word' for a
+ * word with no video, whose example sentence the page reads aloud. The word must have a level (lex_entries.cefr, see
  * database/migrations/2027-02-07_word_levels.sql). The team sets the level and the meaning in
  * /admin/library?tab=words; a word with no level is not asked.
  */
+import { subsOfLines } from './lines';
 import type { Question } from './levelQuestions';
 
 type Db = any;
@@ -17,21 +20,37 @@ const BANDS: Record<number, string[]> = {
 	6: ['B2', 'B1'], 7: ['C1', 'B2'], 8: ['C1', 'B2'], 9: ['C1', 'B2'],
 };
 
-/** A place a word can be asked at: it has a meaning, and the lesson has a video */
+/** What the stage teaches: single words, and phrases (phrasal verbs, set phrases, idioms) */
+export const PHRASE_KINDS = ['phrase', 'phrasal_verb', 'idiom', 'chunk'];
+/** Of every 5 new items, 2 are phrases */
+const PHRASE_SHARE = 0.4;
+
+/** A place a word can be asked at: it has a meaning, and either a spot in a video or no video at all */
 const PLACES = `FROM lex_entries e
-	JOIN lex_occurrences o ON o.entry_id = e.id AND o.owner_type = 'el_lesson' AND o.sense_id IS NOT NULL AND o.start_ms IS NOT NULL
-	JOIN el_lessons l ON l.id = o.owner_id
-	JOIN source_videos sv ON sv.id = l.source_video_id AND sv.youtube_video_id IS NOT NULL
-	JOIN lex_sense_translations t ON t.sense_id = o.sense_id AND t.lang = '${BASE}' AND t.short <> ''`;
+	JOIN lex_occurrences o ON o.entry_id = e.id AND o.owner_type IN ('el_lesson', 'word') AND o.sense_id IS NOT NULL
+	LEFT JOIN el_lessons l ON o.owner_type = 'el_lesson' AND l.id = o.owner_id
+	LEFT JOIN source_videos sv ON sv.id = l.source_video_id AND sv.youtube_video_id IS NOT NULL
+	JOIN lex_sense_translations t ON t.sense_id = o.sense_id AND t.lang = '${BASE}' AND t.short <> ''
+		AND (o.owner_type = 'word' OR (o.start_ms IS NOT NULL AND sv.id IS NOT NULL))`;
 
 /** Meanings were written by different hands: same casing and no full stop, so the look never gives the answer away */
 const tidy = (m: string) => m.trim().replace(/\.+$/, '').replace(/^\p{Lu}(?=\p{Ll}|\s)/u, (c) => c.toLowerCase());
 
 /**
- * Up to n words the learner has not been taught: not in an earlier session, not in their own word list.
- * Words said in a video of today's session come first, then the closest level.
+ * Up to n new items the learner has not been taught: not in an earlier session, not in their own word list, not one
+ * they said they know. 2 of every 5 are phrases; when one kind runs short the other fills its place.
+ * `only` asks for one kind (the item that replaces a skipped one).
  */
-export async function pickWords(db: Db, userId: string, level: number, videoIds: string[], n: number): Promise<string[]> {
+export async function pickWords(db: Db, userId: string, level: number, videoIds: string[], n: number, only?: 'word' | 'phrase'): Promise<string[]> {
+	const wanted = only ? (only === 'phrase' ? n : 0) : Math.round(n * PHRASE_SHARE);
+	const phrases = only === 'word' ? [] : await pickOf(db, userId, level, videoIds, PHRASE_KINDS, n);
+	const words = only === 'phrase' ? [] : await pickOf(db, userId, level, videoIds, ['word'], n);
+	const p = phrases.slice(0, Math.max(wanted, n - words.length));
+	return [...words.slice(0, n - p.length), ...p];
+}
+
+/** Up to n of these kinds. Words said in a video of today's session come first, then the closest level. */
+async function pickOf(db: Db, userId: string, level: number, videoIds: string[], kinds: string[], n: number): Promise<string[]> {
 	const bands = BANDS[level] ?? BANDS[5]!;
 	const res = await db.raw(`
 		WITH taught AS (
@@ -41,25 +60,89 @@ export async function pickWords(db: Db, userId: string, level: number, videoIds:
 			JOIN lex_occurrences o ON o.id = x::uuid
 			WHERE s.user_id = :userId AND s.status <> 'dropped' AND st->>'key' = 'words'
 		), places AS (
-			SELECT DISTINCT ON (e.id) o.id, e.cefr, sv.id = ANY(:videos::uuid[]) AS today
+			SELECT DISTINCT ON (e.id) o.id, e.cefr, coalesce(sv.id = ANY(:videos::uuid[]), false) AS today
 			${PLACES}
-			WHERE e.kind = 'word' AND e.cefr = ANY(:bands)
+			WHERE e.kind = ANY(:kinds) AND e.cefr = ANY(:bands)
 				AND e.id NOT IN (SELECT entry_id FROM taught)
+				AND NOT EXISTS (SELECT 1 FROM lex_known k WHERE k.user_id = :userId AND k.entry_id = e.id)
 				AND NOT EXISTS (SELECT 1 FROM user_words w WHERE w.user_id = :userId AND w.word = e.norm)
-			ORDER BY e.id, sv.id = ANY(:videos::uuid[]) DESC, random()
+			ORDER BY e.id, coalesce(sv.id = ANY(:videos::uuid[]), false) DESC, random()
 		)
 		SELECT id FROM places ORDER BY today DESC, cefr = :first DESC, random() LIMIT :n`,
-		{ userId, videos: videoIds, bands, first: bands[0], n });
-	return res.rows.map((r: any) => r.id);
+		{ userId, videos: videoIds, bands, kinds, first: bands[0], n: n * 3 });
+	// Some places cannot be asked (the word is not in the audio there): take spares, keep the first n that can
+	const ids: string[] = res.rows.map((r: any) => r.id);
+	const askable = await wordQuestions(db, ids, BASE);
+	return ids.filter((id) => askable.has(id)).slice(0, n);
 }
 
-/** The sentence the word is said in: the transcript line around it, else a few seconds either side */
-async function sentenceAt(db: Db, videoId: string, at: number, transcript: any[]) {
-	const line = await db('video_lines').where('source_video_id', videoId).where('start_ms', '<=', at).where('end_ms', '>', at).orderBy('start_ms', 'desc').first('start_ms', 'end_ms', 'text');
-	if (line && line.end_ms - line.start_ms <= 15000) return { start: Number(line.start_ms), end: Number(line.end_ms), text: String(line.text) };
-	const cue = (transcript || []).find((c: any) => c.start <= at && c.end > at);
-	if (cue && cue.end - cue.start >= 1500 && cue.end - cue.start <= 15000) return { start: Number(cue.start), end: Number(cue.end), text: String(cue.text) };
-	return { start: Math.max(0, at - 2500), end: at + 2500, text: cue ? String(cue.text) : '' };
+/** How far from its saved time a word is looked for: the times were worked out from captions and can be seconds off */
+const NEAR_MS = 10000;
+
+const plain = (t: string) => t.toLowerCase().replace(/’/g, "'");
+/** The word as it may be said: itself or a regular ending (flap → flapping, ambush → ambushed, rely → relies) */
+const formsOf = (word: string) => {
+	const w = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const out = [`${w}(s|es|d|ed|r|er|ing|ly|'s)?`];
+	if (/e$/.test(word)) out.push(`${w.slice(0, -1)}(ing|ation)`);
+	if (/[^aeiou]y$/.test(word)) out.push(`${w.slice(0, -1)}(ies|ied|ier|ily)`);
+	if (/[aeiou][bdglmnprt]$/.test(word)) out.push(`${w}${w.slice(-1)}(ed|ing|er)`);
+	return out.join('|');
+};
+const says = (text: string, words: string[]) => words.some((w) => new RegExp(`(^|[^a-z0-9])(${formsOf(w)})($|[^a-z0-9])`).test(plain(text)));
+
+/**
+ * The sentence the word is really said in: the transcript line (else caption) nearest the saved time whose text has
+ * the word. None near it: null, and the word is not asked there, since the learner would not hear it.
+ */
+async function sentenceWith(db: Db, videoId: string, at: number, transcript: any[], forms: string[]) {
+	const words = forms.map((w) => plain(String(w || '').trim())).filter(Boolean);
+	const lines = await db('video_lines').where('source_video_id', videoId).where('start_ms', '<=', at + NEAR_MS).where('end_ms', '>=', at - NEAR_MS).select('id', 'start_ms', 'end_ms', 'text');
+	const away = (c: { start: number; end: number }) => (at < c.start ? c.start - at : at >= c.end ? at - c.end + 1 : 0);
+	const nearest = (list: { id?: string; start: number; end: number; text: string }[]) => list
+		.filter((c) => c.end - c.start <= 15000 && away(c) <= NEAR_MS && says(c.text, words))
+		.sort((x, y) => away(x) - away(y) || (x.end - x.start) - (y.end - y.start))[0] ?? null;
+	return nearest(lines.map((l: any) => ({ id: String(l.id), start: Number(l.start_ms), end: Number(l.end_ms), text: String(l.text) })))
+		?? nearest((transcript || []).map((c: any) => ({ start: Number(c.start), end: Number(c.end), text: String(c.text) })));
+}
+
+/** The longest a sentence before may be: more is a wait, not context */
+const BEFORE_MS = 8000;
+
+/** The sentence that ends where `start` begins (a short pause at most); null when there is none or it is too long */
+async function lineBefore(db: Db, videoId: string, start: number) {
+	const rows = await db('video_lines').where('source_video_id', videoId)
+		.where('start_ms', '<', start - 500).where('start_ms', '>=', start - BEFORE_MS)
+		.where('end_ms', '<=', start + 300).where('end_ms', '>=', start - 3000)
+		.orderByRaw(`end_ms DESC, (kind = 'sentence') DESC`).select('id', 'start_ms', 'text').limit(1);
+	return rows[0] ? { id: String(rows[0].id), start: Number(rows[0].start_ms), text: String(rows[0].text) } : null;
+}
+
+/** ** marks a looked-up word in some subtitles */
+const subText = (t?: string) => (t ? t.replace(/\*\*/g, '') : null);
+
+/**
+ * Each phrase of "how it is used" with a video where someone says it, word for word, other than the sentence the
+ * question played. A full caption line is preferred over a fragment. A phrase nobody says has no clip.
+ */
+async function withClips(db: Db, usage: { en: string; tr: string }[], heard: string, lang: string) {
+	return Promise.all(usage.map(async (u) => {
+		const like = `%${u.en.replace(/[\\%_]/g, '\\$&')}%`;
+		const line = (await db.raw(`
+			SELECT v.id, v.start_ms, v.end_ms, v.text, sv.youtube_video_id, sv.has_burned_subs
+			FROM video_lines v JOIN source_videos sv ON sv.id = v.source_video_id AND sv.youtube_video_id IS NOT NULL
+			WHERE v.text ILIKE ? AND v.text <> ?
+			ORDER BY length(v.text) BETWEEN 25 AND 120 DESC, md5(v.id::text) LIMIT 1`, [like, heard])).rows[0];
+		if (!line) return { ...u, clip: null };
+		const subs = await subsOfLines(db, [line.id], lang);
+		return { ...u, clip: { video_id: line.youtube_video_id, start: Number(line.start_ms), end: Number(line.end_ms), burned: !!line.has_burned_subs, text: String(line.text), tr: subText(subs.get(line.id)?.text) } };
+	}));
+}
+
+/** A saved pair is "[meet] a deadline": the bracketed words are the gap. Null when it cannot be asked */
+function pairOf(p?: { en?: string; tr?: string; wrong?: string[] } | null): Question['pair'] {
+	const m = /^([^[\]]*)\[([^[\]]+)\]([^[\]]*)$/.exec(p?.en ?? '');
+	return m && p?.wrong?.length ? { before: m[1]!, answer: m[2]!, after: m[3]!, wrong: p.wrong, tr: p.tr || '' } : null;
 }
 
 /** Word questions by occurrence id, in the shape of any other question. Ids that are not one are left out. */
@@ -67,45 +150,81 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 	const out = new Map<string, Question>();
 	if (!ids.length) return out;
 	const rows = (await db.raw(`
-		SELECT o.id, o.start_ms, o.sense_id, e.id AS entry_id, e.lemma, e.ipa_us, s.pos, t.short, t.meaning,
-			sv.id AS video, sv.youtube_video_id, sv.has_burned_subs, sv.transcript
+		SELECT o.id, o.owner_type, o.start_ms, o.surface, o.sense_id, e.id AS entry_id, e.kind, e.lemma, e.ipa_us, s.pos, s.source, s.example_en, s.gloss_en, t.short, t.meaning,
+			t.example_tr, sv.id AS video, sv.youtube_video_id, sv.has_burned_subs, sv.transcript
 		${PLACES}
 		JOIN lex_senses s ON s.id = o.sense_id
 		WHERE o.id = ANY(?::uuid[])`, [ids])).rows;
 	for (const r of rows) {
-		const own = lang === BASE ? null : await db('lex_sense_translations').where({ sense_id: r.sense_id, lang }).first('short', 'meaning');
-		const right = tidy(String(own?.short || r.short));
+		const voiced = r.owner_type === 'word';
+		const said: { id?: string; start: number; end: number; text: string } | null = voiced ? { start: 0, end: 0, text: String(r.example_en || r.lemma) } : await sentenceWith(db, r.video, Number(r.start_ms), r.transcript, [r.surface, r.lemma]);
+		if (!said) continue;
+		const before = voiced ? null : await lineBefore(db, r.video, said.start);
+		const subs = await subsOfLines(db, [said.id ?? null, before?.id ?? null], lang);
+		const own = lang === BASE ? null : await db('lex_sense_translations').where({ sense_id: r.sense_id, lang }).first('short', 'meaning', 'example_tr');
+		// No translation in this language: fall back to the base text, the English gloss (lexicon-spec §8), never to Vietnamese
+		const fallback = lang !== BASE && !own;
+		const right = tidy(String(own?.short || (fallback && r.gloss_en) || r.short));
 		// Three meanings of other words of the same part of speech. Ordered by a hash, so asking again gives the same
 		// question: the answer is graded against what the page showed
-		const wrong = (await db.raw(`
+		// A phrase is set among other taught phrases: a word's meaning or a whole spoken line beside it gives it away
+		const phrase = r.kind !== 'word';
+		const wrongParams = [r.entry_id, r.pos, Math.max(1, Math.floor(right.length / 2)), right.length * 2 + 10, r.source, phrase, r.id];
+		const wrong = (await db.raw(fallback ? `
+			SELECT s.gloss_en AS short FROM lex_senses s
+			WHERE s.entry_id <> ? AND s.pos IS NOT DISTINCT FROM ? AND s.gloss_en IS NOT NULL AND s.gloss_en <> ''
+				AND length(s.gloss_en) BETWEEN ? AND ?
+				AND (?::text <> 'basic_words' OR s.source = 'basic_words')
+				AND (NOT ?::boolean OR EXISTS (SELECT 1 FROM lex_entries p WHERE p.id = s.entry_id AND p.kind <> 'word' AND p.cefr IS NOT NULL))
+			ORDER BY md5(s.id::text || ?) LIMIT 12`
+			: `
 			SELECT t.short FROM lex_sense_translations t JOIN lex_senses s ON s.id = t.sense_id
 			WHERE t.lang = ? AND s.entry_id <> ? AND s.pos IS NOT DISTINCT FROM ? AND t.short <> ''
 				AND length(t.short) BETWEEN ? AND ?
+				AND (?::text <> 'basic_words' OR s.source = 'basic_words')
+				AND (NOT ?::boolean OR EXISTS (SELECT 1 FROM lex_entries p WHERE p.id = s.entry_id AND p.kind <> 'word' AND p.cefr IS NOT NULL))
 			ORDER BY md5(s.id::text || ?) LIMIT 12`,
-			[own ? lang : BASE, r.entry_id, r.pos, Math.max(1, Math.floor(right.length / 2)), right.length * 2 + 10, r.id])).rows.map((x: any) => tidy(String(x.short)));
+			fallback ? wrongParams : [own ? lang : BASE, ...wrongParams])).rows.map((x: any) => tidy(String(x.short)));
 		const seen = new Set([right.toLowerCase()]);
 		const others = wrong.filter((x: string) => !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3);
 		if (others.length < 2) continue;
 		const at = parseInt(String(r.id).replace(/-/g, '').slice(0, 6), 16) % (others.length + 1);
 		const options = [...others.slice(0, at), right, ...others.slice(at)].map((text, i) => ({ id: `o${i}`, text }));
-		const said = await sentenceAt(db, r.video, Number(r.start_ms), r.transcript);
-		const meaning = String(own?.meaning || r.meaning || right);
+		// The other common meanings of the word, shown after the answer
+		const more = (await db.raw(`
+			SELECT s.pos, coalesce(x.short, ${fallback ? 's.gloss_en, ' : ''}t.short) AS short, s.gloss_en, s.example_en, coalesce(x.example_tr, ${fallback ? 'NULL, ' : ''}t.example_tr) AS example_tr
+			FROM lex_senses s
+			JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang = ?
+			LEFT JOIN lex_sense_translations x ON x.sense_id = s.id AND x.lang = ?
+			WHERE s.entry_id = ? AND s.id <> ? AND s.source IN ('basic_words', 'admin')
+			ORDER BY s.ord`, [BASE, lang, r.entry_id, r.sense_id])).rows
+			.map((m: any) => ({ pos: m.pos as string | null, text: String(m.short), en: m.gloss_en && m.gloss_en !== m.short ? String(m.gloss_en) : null, example: m.example_en as string | null, tr: m.example_tr as string | null }));
+		const meaning = String(own?.meaning || (fallback ? right : r.meaning) || right);
+		// The learner's language, else English; never Vietnamese for someone who does not read it
+		const notes: any[] = await db('lex_notes').where({ occurrence_id: r.id }).whereIn('lang', [lang, 'en-US']);
+		const note = notes.find((x) => x.lang === lang) ?? notes.find((x) => x.lang === 'en-US');
 		out.set(r.id, {
-			id: r.id, family: 'V1', video_id: r.youtube_video_id, start: said.start, end: said.end, burned: !!r.has_burned_subs,
-			prompt: '', word: String(r.lemma), options, answer_id: `o${at}`,
-			explain: [`${r.lemma}${r.ipa_us ? ` ${r.ipa_us}` : ''}: ${meaning}`, said.text && `“${said.text}”`].filter(Boolean).join('\n'),
-			line: said.text || null, title: null,
+			id: r.id, family: 'V1', video_id: voiced ? '' : r.youtube_video_id, start: said.start, end: said.end, burned: !!r.has_burned_subs,
+			prompt: '', word: String(r.lemma), ipa: r.ipa_us || null, meaning: right, meaning_en: !fallback && r.gloss_en ? String(r.gloss_en) : null, pos: r.pos || null,
+			line_tr: voiced ? own?.example_tr || (fallback ? null : r.example_tr) || null : subText(subs.get(said.id ?? '')?.text),
+			before: before ? { start: before.start, text: before.text, tr: subText(subs.get(before.id)?.text) } : null, options, answer_id: `o${at}`,
+			explain: [`${r.lemma}${r.ipa_us ? ` ${r.ipa_us}` : ''}: ${meaning}`, said.text && `“${said.text}”`, voiced && (own?.example_tr || (fallback ? null : r.example_tr))].filter(Boolean).join('\n'),
+			note: note?.note || null, pair: pairOf(note?.pair), usage: await withClips(db, note?.usage ?? [], said.text, lang), more, line: said.text || null, title: null,
 		});
 	}
 	return out;
 }
 
-/** A missed word joins "My words", so review brings it back (a database trigger makes its review card) */
+/** A taught word joins "My words", so review brings it back from the next day (a database trigger makes its review card) */
 export async function keepWord(db: Db, userId: string, occurrenceId: string) {
+	// Replayed from the sentence the question played, not from the saved time (which can miss the word)
+	const q = (await wordQuestions(db, [occurrenceId], BASE)).get(occurrenceId);
+	if (!q) return;
 	await db.raw(`
 		INSERT INTO user_words (user_id, word, shown, forms, meaning, ipa, source, source_id, video_id, start_ms, end_ms, example)
-		SELECT ?, e.norm, e.lemma, '{}', t.meaning, e.ipa_us, 'extensive', l.id, sv.youtube_video_id, o.start_ms, o.end_ms, NULL
+		SELECT ?, e.norm, e.lemma, '{}', t.meaning, e.ipa_us, CASE WHEN o.owner_type = 'word' THEN 'dict' ELSE 'extensive' END, l.id, sv.youtube_video_id, CASE WHEN o.owner_type = 'word' THEN o.start_ms ELSE ?::int END, CASE WHEN o.owner_type = 'word' THEN o.end_ms ELSE ?::int END, s.example_en
 		${PLACES}
+		JOIN lex_senses s ON s.id = o.sense_id
 		WHERE o.id = ?
-		ON CONFLICT (user_id, word) DO NOTHING`, [userId, occurrenceId]);
+		ON CONFLICT (user_id, word) DO NOTHING`, [userId, q.start, q.end, occurrenceId]);
 }

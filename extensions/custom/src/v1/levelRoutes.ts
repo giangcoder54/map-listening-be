@@ -7,6 +7,7 @@
  *   POST /level/session/:id/stage    { stage }
  *   POST /level/session/:id/finish
  *   POST /level/session/:id/feel     { feel: easy | ok | hard }
+ *   POST /level/session/:id/issue    { question_id, issue, comment?, typed? }  report a problem
  *   POST /level/extra                one more session today, paid
  *   POST /level/move-down            the learner agrees the level is too high
  *   GET  /level/test                 POST /level/test/skip
@@ -17,7 +18,7 @@
 import { UUID_RE } from '../lib/lessons';
 import { langOf } from '../lib/extensive';
 import { LevelError } from '../lib/levelQuestions';
-import { extraSession, finishSession, getSession, saveAnswer, saveFeel, saveStage, today } from '../lib/levelSession';
+import { extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, today } from '../lib/levelSession';
 import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/levelTest';
 
 export function registerLevelRoutes(router: any, context: any) {
@@ -41,9 +42,12 @@ export function registerLevelRoutes(router: any, context: any) {
 	router.get('/level/today', route('today', (u, _req, lang) => today(database, u, lang)));
 	router.get('/level/session/:id', route('session', (u, req, lang) => getSession(database, u, id(req), lang)));
 	router.post('/level/session/:id/answer', route('answer', (u, req) => saveAnswer(database, u, id(req), req.body || {})));
+	router.post('/level/session/:id/known', route('known word', (u, req, lang) => knownWord(database, u, id(req), req.body || {}, lang)));
 	router.post('/level/session/:id/stage', route('stage', (u, req) => saveStage(database, u, id(req), Math.round(Number(req.body?.stage)))));
 	router.post('/level/session/:id/finish', route('finish', (u, req, lang) => finishSession(database, u, id(req), lang)));
 	router.post('/level/session/:id/feel', route('feel', (u, req) => saveFeel(database, u, id(req), req.body?.feel)));
+
+	router.post('/level/session/:id/issue', route('issue', (u, req) => reportQuestion(database, u, id(req), req.body || {})));
 
 	router.post('/level/extra', route('extra', (u) => extraSession(database, u)));
 	router.post('/level/move-down', route('move down', (u) => moveDown(database, u)));

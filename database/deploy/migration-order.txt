@@ -42,3 +42,14 @@
 2027-02-05_test_questions.sql
 2027-02-06_review_clips.sql
 2027-02-07_word_levels.sql
+2027-02-08_level_issues.sql
+2027-02-09_word_without_video.sql
+2027-02-10_word_notes.sql
+2027-02-11_known_words.sql
+2027-02-12_video_lines_text_search.sql
+2027-02-13_phrase_levels.sql
+2027-02-13_review_owed.sql
+2027-02-14_more_phrases.sql
+2027-02-15_word_notes_b1.sql
+2027-02-16_spoken_phrases.sql
+2027-02-17_word_pairs.sql

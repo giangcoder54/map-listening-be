@@ -1,23 +1,45 @@
 /**
- * Words of the "new words" stage (/admin/library?tab=words): the level that decides who is taught a word, and what
+ * Words and phrases of the "new words" stage (/admin/library?tab=words): the level that decides who is taught a word, and what
  * it means. A word with no level is never asked. Levels were first filled from the CEFR-J list
  * (database/migrations/2027-02-07_word_levels.sql); the team changes them here.
  *
  *   GET    /admin/words              list ?level&q&page&limit (level = A1..C1 or none), plus how many words each level has
- *   GET    /admin/words/:id          one word with its meanings
- *   POST   /admin/words              add: the word must be said in an Extensive video
- *   PUT    /admin/words/:id          edit level and meanings
+ *   GET    /admin/words/:id          one word with its meanings (the first is the one a session asks), and for each
+ *                                    place it is asked at, the usage notes shown after the guess (table lex_notes)
+ *   POST   /admin/words              add. Heard in an Extensive video when one says it, else the example is read aloud
+ *   PUT    /admin/words/:id          edit level, meanings and usage notes; a meaning without id is added, a missing one
+ *                                    deleted; a note emptied is removed
  *   PUT    /admin/words/:id/level    { level }
  *   DELETE /admin/words/:id          delete one no session has taught (409 otherwise: take its level away instead)
  */
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
+import { PHRASE_KINDS, wordQuestions } from '../lib/levelWords';
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1'];
 const BASE = 'vi-VN';
+const KINDS = ['word', ...PHRASE_KINDS];
 const OTHER = 'en-US';
 const text = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
 const levelOf = (v: unknown) => (LEVELS.includes(String(v)) ? String(v) : null);
+const POS = ['noun', 'verb', 'adj', 'adv', 'prep', 'conj', 'pron', 'det', 'interj', 'num'];
+const posOf = (v: unknown) => (POS.includes(String(v)) ? String(v) : null);
+/** The form holds the phrases as lines of "english = meaning" */
+const usageOf = (v: unknown) => text(v, 1000).split('\n').map((line) => {
+	const [en, ...tr] = line.split('=');
+	return { en: text(en, 100), tr: text(tr.join('='), 160) };
+}).filter((u) => u.en).slice(0, 6);
+const usageText = (u?: { en: string; tr: string }[]) => (u ?? []).map((x) => (x.tr ? `${x.en} = ${x.tr}` : x.en)).join('\n');
+/** The gap exercise: "[meet] a deadline" and the words that do not fit, split by commas. Null when both are empty */
+const pairOf = (en: unknown, wrong: unknown, tr: unknown) => {
+	const phrase = text(en, 100);
+	const others = text(wrong, 100).split(',').map((w) => w.trim()).filter(Boolean).slice(0, 3);
+	return phrase || others.length ? { en: phrase, wrong: others, tr: text(tr, 160) } : null;
+};
+const badPair = (p: ReturnType<typeof pairOf>) => !!p && (!/^[^[\]]*\[[^[\]]+\][^[\]]*$/.test(p.en) || !p.wrong.length
+	|| p.wrong.some((w) => p.en.toLowerCase().includes(`[${w.toLowerCase()}]`)));
+/** The meanings the team sees: those written for this stage, and any a question points at. `s` = lex_senses */
+const SHOWN = `(s.source IN ('basic_words', 'admin') OR EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.owner_type IN ('el_lesson', 'word')))`;
 
 export function registerAdminWordRoutes(router: any, context: any) {
 	const { database, logger } = context;
@@ -30,14 +52,14 @@ export function registerAdminWordRoutes(router: any, context: any) {
 	};
 	const bad = (res: any, message: string) => res.status(400).json({ success: false, message });
 	const missing = (res: any) => res.status(404).json({ success: false, message: 'Không có từ này' });
-	const find = async (id: string) => (UUID_RE.test(id) ? database('lex_entries').where({ id, kind: 'word' }).first() : null);
+	const find = async (id: string) => (UUID_RE.test(id) ? database('lex_entries').where({ id }).whereIn('kind', KINDS).first() : null);
 
 	router.get('/admin/words', staff(async (req: any, res: any) => {
 		const page = Math.max(1, Number(req.query.page) || 1);
 		const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 25));
 		const q = text(req.query.q, 60).toLowerCase();
 		const where = (qb: any) => {
-			qb.where('e.kind', 'word');
+			qb.whereIn('e.kind', KINDS);
 			if (req.query.level === 'none') qb.whereNull('e.cefr');
 			else if (levelOf(req.query.level)) qb.where('e.cefr', String(req.query.level));
 			if (q) qb.whereILike('e.norm', `%${q}%`);
@@ -45,10 +67,10 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const total = Number((await database('lex_entries as e').modify(where).count('* as n').first())?.n) || 0;
 		const items = await database('lex_entries as e').modify(where)
 			.select('e.id', 'e.lemma', 'e.cefr', 'e.ipa_us',
-				database.raw(`(SELECT string_agg(DISTINCT t.short, ' · ') FROM lex_occurrences o JOIN lex_sense_translations t ON t.sense_id = o.sense_id AND t.lang = ? WHERE o.entry_id = e.id) AS meaning`, [BASE]),
-				database.raw(`(SELECT count(*)::int FROM lex_occurrences o WHERE o.entry_id = e.id AND o.owner_type = 'el_lesson') AS places`))
+				database.raw(`(SELECT string_agg(t.short, ' · ' ORDER BY s.ord) FROM lex_senses s JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang = ? WHERE s.entry_id = e.id AND ${SHOWN}) AS meaning`, [BASE]),
+				database.raw(`(SELECT count(*)::int FROM lex_occurrences o WHERE o.entry_id = e.id AND o.owner_type IN ('el_lesson', 'word')) AS places`))
 			.orderBy('e.norm').limit(limit).offset((page - 1) * limit);
-		const counts = (await database('lex_entries').where('kind', 'word').select('cefr').count('* as n').groupBy('cefr').orderBy('cefr'))
+		const counts = (await database('lex_entries').whereIn('kind', KINDS).select('cefr').count('* as n').groupBy('cefr').orderBy('cefr'))
 			.map((r: any) => ({ level: r.cefr, n: Number(r.n) }));
 		return res.json({ success: true, data: { items, total, page, limit, counts } });
 	}));
@@ -57,32 +79,46 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const e = await find(String(req.params.id));
 		if (!e) return missing(res);
 		const rows = (await database.raw(`
-			SELECT s.id, s.pos, t.lang, t.short, t.meaning FROM lex_senses s LEFT JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang IN (?, ?)
-			WHERE s.entry_id = ? AND EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.owner_type = 'el_lesson')
+			SELECT s.id, s.pos, s.example_en, t.lang, t.short, t.meaning, t.example_tr FROM lex_senses s LEFT JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang IN (?, ?)
+			WHERE s.entry_id = ? AND ${SHOWN}
 			ORDER BY s.ord`, [BASE, OTHER, e.id])).rows;
 		const senses = new Map<string, any>();
 		for (const r of rows) {
-			const s = senses.get(r.id) ?? senses.set(r.id, { id: r.id, pos: r.pos, short: '', meaning: '', en: '' }).get(r.id);
-			if (r.lang === BASE) { s.short = r.short; s.meaning = r.meaning; }
+			const s = senses.get(r.id) ?? senses.set(r.id, { id: r.id, pos: r.pos, short: '', meaning: '', en: '', example: r.example_en || '', example_tr: '' }).get(r.id);
+			if (r.lang === BASE) { s.short = r.short; s.meaning = r.meaning; s.example_tr = r.example_tr || ''; }
 			if (r.lang === OTHER) s.en = r.short;
 		}
-		return res.json({ success: true, data: { id: e.id, word: e.lemma, level: e.cefr, ipa: e.ipa_us, senses: [...senses.values()] } });
+		const at: any[] = await database('lex_occurrences').where('entry_id', e.id).whereIn('owner_type', ['el_lesson', 'word']).whereNotNull('sense_id').select('id').orderBy('id').limit(20);
+		const ids = at.map((o) => o.id);
+		const asked = await wordQuestions(database, ids, BASE);
+		const notes: any[] = await database('lex_notes').whereIn('occurrence_id', ids).whereIn('lang', [BASE, OTHER]);
+		const places = ids.filter((id) => asked.has(id)).map((id) => {
+			const of = (lang: string) => notes.find((n) => n.occurrence_id === id && n.lang === lang);
+			return { id, sentence: asked.get(id)!.line, note: of(BASE)?.note || '', usage: usageText(of(BASE)?.usage), note_en: of(OTHER)?.note || '', usage_en: usageText(of(OTHER)?.usage),
+				pair: of(BASE)?.pair?.en || of(OTHER)?.pair?.en || '', pair_wrong: (of(BASE)?.pair?.wrong || of(OTHER)?.pair?.wrong || []).join(', '), pair_tr: of(BASE)?.pair?.tr || '', pair_tr_en: of(OTHER)?.pair?.tr || '' };
+		});
+		return res.json({ success: true, data: { id: e.id, word: e.lemma, level: e.cefr, ipa: e.ipa_us, senses: [...senses.values()], places } });
 	}));
 
 	const saveMeaning = async (trx: any, senseId: string, s: any) => {
 		const short = text(s.short, 120);
 		await trx('lex_sense_translations').where('sense_id', senseId).whereIn('lang', [BASE, OTHER]).delete();
-		await trx('lex_sense_translations').insert({ sense_id: senseId, lang: BASE, short, meaning: text(s.meaning, 400) || short, source: 'admin', reviewed: true });
+		await trx('lex_sense_translations').insert({ sense_id: senseId, lang: BASE, short, meaning: text(s.meaning, 400) || short, example_tr: text(s.example_tr, 300) || null, source: 'admin', reviewed: true });
 		const en = text(s.en, 120);
 		if (en) await trx('lex_sense_translations').insert({ sense_id: senseId, lang: OTHER, short: en, meaning: en, source: 'admin', reviewed: true });
+	};
+	const addSense = async (trx: any, entryId: string, ord: number, s: any) => {
+		const [sense] = await trx('lex_senses').insert({ entry_id: entryId, ord, pos: posOf(s.pos), example_en: text(s.example, 300) || null, source: 'admin', reviewed: true }).returning('id');
+		await saveMeaning(trx, sense.id, s);
+		return sense.id as string;
 	};
 
 	router.post('/admin/words', staff(async (req: any, res: any) => {
 		const b = req.body || {};
 		const word = text(b.word, 40).toLowerCase();
-		const s = b.senses?.[0] || {};
+		const senses: any[] = Array.isArray(b.senses) ? b.senses : [];
 		if (!/^[a-z][a-z' -]*$/.test(word)) return bad(res, 'Từ chỉ gồm chữ tiếng Anh');
-		if (!text(s.short, 120)) return bad(res, 'Chưa nhập nghĩa tiếng Việt');
+		if (!senses.length || senses.some((s) => !text(s.short, 120))) return bad(res, 'Chưa nhập nghĩa tiếng Việt');
 		if (await database('lex_entries').where('norm', word).first('id')) return bad(res, 'Từ này đã có, tìm trong danh sách rồi sửa');
 		// The clip the learner hears: the first Extensive video that says the word
 		const found = (await database.raw(`
@@ -90,12 +126,14 @@ export function registerAdminWordRoutes(router: any, context: any) {
 			FROM el_lessons l JOIN source_videos sv ON sv.id = l.source_video_id AND sv.youtube_video_id IS NOT NULL
 			CROSS JOIN LATERAL jsonb_array_elements(sv.transcript::jsonb) c
 			WHERE lower(c->>'text') ~ ? LIMIT 1`, [`\\m${word}\\M`])).rows[0];
-		if (!found) return bad(res, 'Chưa bài Extensive nào nói từ này nên chưa có đoạn cho người học nghe');
+		if (!found && !text(senses[0].example, 300)) return bad(res, 'Chưa video nào nói từ này. Nhập câu ví dụ để người học nghe.');
 		const id = await database.transaction(async (trx: any) => {
-			const [e] = await trx('lex_entries').insert({ lemma: word, norm: word, kind: 'word', cefr: levelOf(b.level), ipa_us: text(b.ipa, 60) || null, source: 'admin', reviewed: true }).returning('id');
-			const [sense] = await trx('lex_senses').insert({ entry_id: e.id, ord: 1, pos: text(s.pos, 20) || null, source: 'admin', reviewed: true }).returning('id');
-			await saveMeaning(trx, sense.id, s);
-			await trx('lex_occurrences').insert({ entry_id: e.id, sense_id: sense.id, owner_type: 'el_lesson', owner_id: found.lesson, surface: word, start_ms: found.start, end_ms: found.end });
+			const [e] = await trx('lex_entries').insert({ lemma: word, norm: word, kind: word.includes(' ') ? 'phrase' : 'word', cefr: levelOf(b.level), ipa_us: text(b.ipa, 60) || null, source: 'admin', reviewed: true }).returning('id');
+			const ids: string[] = [];
+			for (const [i, s] of senses.entries()) ids.push(await addSense(trx, e.id, i + 1, s));
+			await trx('lex_occurrences').insert(found
+				? { entry_id: e.id, sense_id: ids[0], owner_type: 'el_lesson', owner_id: found.lesson, surface: word, start_ms: found.start, end_ms: found.end }
+				: { entry_id: e.id, sense_id: ids[0], owner_type: 'word', owner_id: e.id, surface: word });
 			return e.id;
 		});
 		return res.json({ success: true, data: { id } });
@@ -107,10 +145,31 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const b = req.body || {};
 		const senses: any[] = Array.isArray(b.senses) ? b.senses : [];
 		if (senses.some((s) => !text(s.short, 120))) return bad(res, 'Nghĩa tiếng Việt không được để trống');
-		const own = new Set((await database('lex_senses').where('entry_id', e.id).select('id')).map((x: any) => x.id));
+		const shown: string[] = (await database.raw(`SELECT s.id FROM lex_senses s WHERE s.entry_id = ? AND ${SHOWN}`, [e.id])).rows.map((x: any) => x.id);
+		const kept = new Set(senses.map((s) => s.id));
+		const gone = shown.filter((id) => !kept.has(id));
+		if (gone.length && (await database('lex_occurrences').whereIn('sense_id', gone).first('id'))) return bad(res, 'Nghĩa này đang được hỏi trong bài học, không xoá được. Sửa nội dung của nó.');
+		const own = new Set(shown);
+		const places: any[] = Array.isArray(b.places) ? b.places : [];
+		if (places.some((p) => badPair(pairOf(p.pair, p.pair_wrong, '')))) return bad(res, 'Điền chữ còn thiếu: đặt chữ cần điền trong ngoặc vuông, ví dụ [meet] a deadline, và nhập ít nhất một chữ sai khác chữ đúng');
+		const mine = new Set<string>((await database('lex_occurrences').where('entry_id', e.id).select('id')).map((o: any) => o.id));
 		await database.transaction(async (trx: any) => {
+			for (const p of places) {
+				if (!mine.has(p.id)) continue;
+				for (const [lang, note, usage, pair] of [[BASE, text(p.note, 400), usageOf(p.usage), pairOf(p.pair, p.pair_wrong, p.pair_tr)], [OTHER, text(p.note_en, 400), usageOf(p.usage_en), pairOf(p.pair, p.pair_wrong, p.pair_tr_en)]] as const) {
+					await trx('lex_notes').where({ occurrence_id: p.id, lang }).delete();
+					if (note || usage.length || pair) await trx('lex_notes').insert({ occurrence_id: p.id, lang, note: note || null, usage: JSON.stringify(usage), pair: pair && JSON.stringify(pair) });
+				}
+			}
+			if (gone.length) await trx('lex_senses').whereIn('id', gone).delete();
+			let ord = Number((await trx('lex_senses').where('entry_id', e.id).max('ord as n').first())?.n) || 0;
 			await trx('lex_entries').where('id', e.id).update({ cefr: levelOf(b.level), ipa_us: text(b.ipa, 60) || null, reviewed: true, date_updated: trx.fn.now() });
-			for (const s of senses) if (own.has(s.id)) await saveMeaning(trx, s.id, s);
+			for (const s of senses) {
+				if (!s.id) { await addSense(trx, e.id, ++ord, s); continue; }
+				if (!own.has(s.id)) continue;
+				await trx('lex_senses').where('id', s.id).update({ pos: posOf(s.pos), example_en: text(s.example, 300) || null });
+				await saveMeaning(trx, s.id, s);
+			}
 		});
 		return res.json({ success: true, data: { id: e.id } });
 	}));

@@ -11,6 +11,9 @@
  *   PUT    /admin/test-questions/:id           edit
  *   PUT    /admin/test-questions/:id/status    { status: draft | test | retired; practice questions: practice | retired }
  *   DELETE /admin/test-questions/:id           delete one nobody has met (409 otherwise: reject it instead)
+ *
+ *   GET    /admin/level-issues                 problems learners reported in daily sessions ?status=new|done
+ *   PUT    /admin/level-issues/:id             { status: new | done }
  */
 import { randomUUID } from 'crypto';
 import { UUID_RE } from '../lib/lessons';
@@ -38,6 +41,18 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		}
 	};
 	const bad = (res: any, message: string) => res.status(400).json({ success: false, message });
+
+	router.get('/admin/level-issues', staff(async (req, res) => {
+		const status = req.query?.status === 'done' ? 'done' : 'new';
+		const items = await database('level_issues as i').leftJoin('directus_users as u', 'u.id', 'i.user_id')
+			.select('i.*', 'u.email').where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
+		return res.json({ success: true, data: { items } });
+	}));
+	router.put('/admin/level-issues/:id', staff(async (req, res) => {
+		if (!UUID_RE.test(String(req.params.id))) return res.status(404).json({ success: false, message: 'Not found' });
+		await database('level_issues').where({ id: req.params.id }).update({ status: req.body?.status === 'done' ? 'done' : 'new' });
+		return res.json({ success: true });
+	}));
 	const missing = (res: any) => res.status(404).json({ success: false, message: 'Không có câu này' });
 
 	const joined = () => database('test_questions as q')

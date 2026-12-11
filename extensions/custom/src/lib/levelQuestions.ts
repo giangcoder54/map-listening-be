@@ -27,8 +27,25 @@ export type Question = {
 	answer_id: string; explain: string | null
 	/** dictation: the sentence around the gap and the words to type. No options. */
 	typed?: { before: string; after: string; answer: string }
-	/** a new word: the page asks what it means (lib/levelWords.ts) */
+	/** a new word: the page asks what it means (lib/levelWords.ts). An empty video_id = the page reads `line` aloud */
 	word?: string
+	ipa?: string | null
+	/** for the card that teaches the word before asking: its meaning, kind and the sentence's translation */
+	meaning?: string
+	pos?: string | null
+	line_tr?: string | null
+	/** a new word in a video: the sentence said just before, played first so there is something to guess from */
+	before?: { start: number; text: string; tr: string | null } | null
+	/** shown after the guess: what the word means in this sentence, and what it often goes with (table lex_notes) */
+	note?: string | null
+	/** `clip`: another video where someone says the phrase, when there is one */
+	/** Fill the gap: the word that goes with the taught one ("___ a deadline": meet), and words that do not */
+	pair?: { before: string; answer: string; after: string; wrong: string[]; tr: string } | null
+	usage?: { en: string; tr: string; clip?: { video_id: string; start: number; end: number; burned: boolean; text: string; tr: string | null } | null }[]
+	/** the word's other meanings */
+	more?: { pos: string | null; text: string; en: string | null; example: string | null; tr: string | null }[]
+	/** The meaning in English, shown with the learner's own; null when `meaning` is already the English one */
+	meaning_en?: string | null
 	/** a minimal pair: two words that sound alike, shown side by side */
 	pair?: boolean
 	/** what is said, for "a sentence you can hear now" */
