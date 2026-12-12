@@ -11,7 +11,6 @@ import { registerRunRoutes } from './runRoutes';
 import { ensurePhraseRequestsTable, handlePhraseRequest } from '../lib/phraseRequests';
 import { registerGrowthRoutes } from './growthRoutes';
 import { registerEngagementRoutes } from './engagementRoutes';
-import { registerPlacementRoutes } from './placementRoutes';
 import { registerDiagRoutes } from './diagRoutes';
 import { registerLevelRoutes } from './levelRoutes';
 import { registerNotificationRoutes } from './notificationRoutes';
@@ -36,8 +35,6 @@ import { registerQuoteRoutes } from './quoteRoutes';
 import { registerAdminStarRoutes } from './adminStarRoutes';
 import { registerDykRoutes } from './dykRoutes';
 import { registerEventRoutes } from './eventRoutes';
-import { registerPhraseRoutes } from './phraseRoutes';
-import { registerAdminPhraseRoutes } from './adminPhraseRoutes';
 import { registerAdminLibraryRoutes } from './adminLibraryRoutes';
 import { registerExtensiveRoutes } from './extensiveRoutes';
 import { registerDictRoutes } from './dictRoutes';
@@ -338,7 +335,6 @@ export default defineEndpoint((router, context) => {
 	// blog, ops (health, error reports, contact) and their admin. See docs/growth-roadmap.md (web repo).
 	registerGrowthRoutes(router, context);
 	registerEngagementRoutes(router, context);
-	registerPlacementRoutes(router, context);
 	registerDiagRoutes(router, context);
 	registerLevelRoutes(router, context);
 	registerNotificationRoutes(router, context);
@@ -363,8 +359,6 @@ export default defineEndpoint((router, context) => {
 	registerQuoteRoutes(router, context);
 	registerAdminQuoteRoutes(router, context);
 	registerAdminStarRoutes(router, context);
-	registerPhraseRoutes(router, context);
-	registerAdminPhraseRoutes(router, context);
 	registerAdminLibraryRoutes(router, context);
 	registerExtensiveRoutes(router, context);
 	registerDictRoutes(router, context);
