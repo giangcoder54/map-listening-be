@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extensions/custom
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extensions/custom/package-lock.json
+      - run: npm ci
+      # Type errors that were there before CI. The count may only go down: fix some, then lower the number.
+      - name: Type check (no new errors)
+        run: |
+          n=$(npx tsc --noEmit --ignoreDeprecations 6.0 | grep -c "error TS" || true)
+          echo "type errors: $n (limit 25)"
+          test "$n" -le 25
+      - run: npm run build
+      # The tests that need no database
+      - run: npm run test:diag
