@@ -145,6 +145,31 @@ function pairOf(p?: { en?: string; tr?: string; wrong?: string[] } | null): Ques
 	return m && p?.wrong?.length ? { before: m[1]!, answer: m[2]!, after: m[3]!, wrong: p.wrong, tr: p.tr || '' } : null;
 }
 
+type Cand = { sense: string; entry: string; short: string };
+const POOLS = new Map<string, { at: number; rows: Cand[] }>();
+const POOL_MS = 10 * 60 * 1000;
+function hashOf(text: string): number {
+	let h = 2166136261;
+	for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+	return h >>> 0;
+}
+/** Every sense that can stand as a wrong answer for a word of this part of speech. lang null = the English gloss */
+async function wrongPool(db: Db, lang: string | null, pos: string | null, basicOnly: boolean, phrase: boolean): Promise<Cand[]> {
+	const key = `${lang}|${pos}|${basicOnly}|${phrase}`;
+	const hit = POOLS.get(key);
+	if (hit && Date.now() - hit.at < POOL_MS) return hit.rows;
+	const rows = (await db.raw(`
+		SELECT s.id AS sense, s.entry_id AS entry, ${lang ? 't.short' : 's.gloss_en'} AS short
+		FROM lex_senses s ${lang ? 'JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang = ?' : ''}
+		WHERE s.pos IS NOT DISTINCT FROM ? AND ${lang ? "t.short <> ''" : "s.gloss_en IS NOT NULL AND s.gloss_en <> ''"}
+			AND (?::boolean = false OR s.source = 'basic_words')
+			AND (NOT ?::boolean OR EXISTS (SELECT 1 FROM lex_entries p WHERE p.id = s.entry_id AND p.kind <> 'word' AND p.cefr IS NOT NULL))`,
+		[...(lang ? [lang] : []), pos, basicOnly, phrase])).rows.map((x: any) => ({ sense: String(x.sense), entry: String(x.entry), short: String(x.short) }));
+	POOLS.set(key, { at: Date.now(), rows });
+	return rows;
+}
+
+
 /** Word questions by occurrence id, in the shape of any other question. Ids that are not one are left out. */
 export async function wordQuestions(db: Db, ids: string[], lang: string): Promise<Map<string, Question>> {
 	const out = new Map<string, Question>();
@@ -169,22 +194,13 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 		// question: the answer is graded against what the page showed
 		// A phrase is set among other taught phrases: a word's meaning or a whole spoken line beside it gives it away
 		const phrase = r.kind !== 'word';
-		const wrongParams = [r.entry_id, r.pos, Math.max(1, Math.floor(right.length / 2)), right.length * 2 + 10, r.source, phrase, r.id];
-		const wrong = (await db.raw(fallback ? `
-			SELECT s.gloss_en AS short FROM lex_senses s
-			WHERE s.entry_id <> ? AND s.pos IS NOT DISTINCT FROM ? AND s.gloss_en IS NOT NULL AND s.gloss_en <> ''
-				AND length(s.gloss_en) BETWEEN ? AND ?
-				AND (?::text <> 'basic_words' OR s.source = 'basic_words')
-				AND (NOT ?::boolean OR EXISTS (SELECT 1 FROM lex_entries p WHERE p.id = s.entry_id AND p.kind <> 'word' AND p.cefr IS NOT NULL))
-			ORDER BY md5(s.id::text || ?) LIMIT 12`
-			: `
-			SELECT t.short FROM lex_sense_translations t JOIN lex_senses s ON s.id = t.sense_id
-			WHERE t.lang = ? AND s.entry_id <> ? AND s.pos IS NOT DISTINCT FROM ? AND t.short <> ''
-				AND length(t.short) BETWEEN ? AND ?
-				AND (?::text <> 'basic_words' OR s.source = 'basic_words')
-				AND (NOT ?::boolean OR EXISTS (SELECT 1 FROM lex_entries p WHERE p.id = s.entry_id AND p.kind <> 'word' AND p.cefr IS NOT NULL))
-			ORDER BY md5(s.id::text || ?) LIMIT 12`,
-			fallback ? wrongParams : [own ? lang : BASE, ...wrongParams])).rows.map((x: any) => tidy(String(x.short)));
+		// The candidate meanings (same language, same part of speech) are read once and kept for a few minutes;
+		// each question takes its three from them by a hash of its own id, so the same question gets the same three
+		const pool = await wrongPool(db, fallback ? null : own ? lang : BASE, r.pos, r.source === 'basic_words', phrase);
+		const lo = Math.max(1, Math.floor(right.length / 2));
+		const hi = right.length * 2 + 10;
+		const wrong = pool.filter((x) => x.entry !== r.entry_id && x.short.length >= lo && x.short.length <= hi)
+			.map((x) => ({ x, h: hashOf(r.id + x.sense) })).sort((m, n) => m.h - n.h).slice(0, 12).map((m) => tidy(m.x.short));
 		const seen = new Set([right.toLowerCase()]);
 		const others = wrong.filter((x: string) => !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3);
 		if (others.length < 2) continue;
