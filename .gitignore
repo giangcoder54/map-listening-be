@@ -59,3 +59,8 @@ graphify-out/
 *.dump
 dump.sql
 database/backups/
+
+# Generated for a deploy (database/deploy/migrate.sh --bundle, database/tools/lexicon_sync.mjs): copy to the server, do not commit
+database/deploy/release-*.sql
+database/deploy/content-lexicon.sql
+database/deploy/content-word-meanings.sql
