@@ -53,3 +53,4 @@
 2027-02-15_word_notes_b1.sql
 2027-02-16_spoken_phrases.sql
 2027-02-17_word_pairs.sql
+2027-02-18_first_word_notes.sql
