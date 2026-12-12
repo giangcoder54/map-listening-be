@@ -18,7 +18,7 @@ export type NoticeData = {
 	feedback_reply: { message: string; lesson: string };
 	/** The date to take the listening test again has come */
 	retest_due: Record<string, never>;
-	/** Level system (lib/levelNotices.ts) */
+	/** Level system (lib/level/levelNotices.ts) */
 	study_reminder: Record<string, never>;
 	test_open: Record<string, never>;
 	test_last_call: Record<string, never>;

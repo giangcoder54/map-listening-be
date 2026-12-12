@@ -1,9 +1,9 @@
 /**
  * Who may play a paid Extensive ('el') or Intensive ('il') lesson (is_premium = costs Kim cương): one who bought
- * it (content_unlocks, lib/coins.ts unlockContent). Free lessons are open to all.
+ * it (content_unlocks, lib/gems/coins.ts unlockContent). Free lessons are open to all.
  */
 import { COIN } from './coins';
-import { freeBeta } from './growthConfig';
+import { freeBeta } from '../growth/growthConfig';
 
 export type ContentKind = 'el' | 'il';
 

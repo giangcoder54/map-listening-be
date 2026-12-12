@@ -2,9 +2,9 @@
  * Invite someone to your waiting room through their bell. Who can be invited: friends (user_friends) and people
  * you have been in a room with before, so a stranger can never be sent a notice.
  */
-import { publicName } from '../v1/engagementRoutes';
+import { publicName } from '../../v1/engagementRoutes';
 import { CoopError } from './coop';
-import { notify } from './notify';
+import { notify } from '../notify';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SHOWN = 8;

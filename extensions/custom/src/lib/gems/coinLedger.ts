@@ -7,7 +7,7 @@
  *                    a mismatch is written to coin_mismatches and told to the admin, never fixed here:
  *                    the admin posts a correcting row (reason 'admin')
  */
-import { TZ, vnDay } from './days';
+import { TZ, vnDay } from '../days';
 
 /** Vietnam hour, 0-23 */
 export const vnHour = (date = new Date()) => Number(new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(date));

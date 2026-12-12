@@ -8,7 +8,7 @@
  *                  passages of one video in a week, favourite topics first, 80% own level / 20% one up
  */
 import { pickWords } from './levelWords';
-import { vnDay } from './days';
+import { vnDay } from '../days';
 import { familiesOfLevel, loadLevelRules, skillsOf, type LevelRules } from './ability';
 
 type Db = any;

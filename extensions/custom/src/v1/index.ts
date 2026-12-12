@@ -5,7 +5,7 @@ import { handlePolar } from './polar';
 import { handleYoutubeCrawl } from './youtube';
 import { handleVideoTranscripts } from './videoTranscripts';
 import { handleYoutubeChannel } from './youtubeChannel';
-import { ensurePaymentSchema } from '../lib/paymentSchema';
+import { ensurePaymentSchema } from '../lib/payments/paymentSchema';
 import { registerLessonRoutes } from './lessonRoutes';
 import { registerRunRoutes } from './runRoutes';
 import { ensurePhraseRequestsTable, handlePhraseRequest } from '../lib/phraseRequests';
@@ -50,7 +50,7 @@ import { registerAdminIlVocabRoutes } from './adminIlVocabRoutes';
 import { registerAdminLinesRoutes } from './adminLinesRoutes';
 import { staffRole } from '../lib/staff';
 import { clientIp, isLimited } from '../lib/rateLimit';
-import { verifyTurnstile } from '../lib/turnstile';
+import { verifyTurnstile } from '../lib/growth/turnstile';
 
 
 export default defineEndpoint((router, context) => {

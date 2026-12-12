@@ -23,9 +23,9 @@
  *   PATCH  /admin/support/:id             { status }
  */
 import { UUID_RE } from '../lib/lessons';
-import { BILLING_CYCLES, PROMO_CODE_RE } from '../lib/promotions';
-import { codeTaken, ensureReferralCode } from '../lib/referrals';
-import { growthConfig, minPayout, suggestedWithholding } from '../lib/growthConfig';
+import { BILLING_CYCLES, PROMO_CODE_RE } from '../lib/gems/promotions';
+import { codeTaken, ensureReferralCode } from '../lib/growth/referrals';
+import { growthConfig, minPayout, suggestedWithholding } from '../lib/growth/growthConfig';
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
@@ -101,7 +101,7 @@ export function registerAdminGrowthRoutes(router: any, context: any) {
 		});
 	}));
 
-	// ── Traffic sources (first touch, lib/attribution.ts) ─────────────────
+	// ── Traffic sources (first touch, lib/growth/attribution.ts) ─────────────────
 	router.get('/admin/attribution', admin(async (req, res) => {
 		const days = [7, 30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : Number(req.query.days) === 0 ? 0 : 30;
 		const since = days ? `u.gl_created_at >= now() - interval '${days} days'` : 'true';

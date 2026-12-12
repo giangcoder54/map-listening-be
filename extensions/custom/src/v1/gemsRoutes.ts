@@ -1,6 +1,6 @@
 /**
  * Kim cương v2 for learners (web repo docs/xu-v2-tasks.md P2-P7). Each part sits behind its own switch
- * (growth_settings.gems_flags: off | staff | all), see lib/growthConfig.ts gemsOn.
+ * (growth_settings.gems_flags: off | staff | all), see lib/growth/growthConfig.ts gemsOn.
  *
  *   cards     GET /cards/today   POST /cards/draw   POST /cards/answer   POST /cards/skip   POST /cards/recovery/claim
  *   chests    GET /chests   GET /chests/:code/odds   POST /chests/:code/open   GET /gems/bag   POST /items/use
@@ -10,26 +10,26 @@
  *   help      GET /help/hints?clip_id=   POST /help/hints   POST /help/hints/:id/use
  *   rooms     GET /rooms   POST /rooms   POST /rooms/:id/join   GET /rooms/:id   POST /rooms/:id/answer
  *
- *   GET /free-beta   public: { on, until } while every paid lesson is open to all (lib/growthConfig.ts freeBeta)
+ *   GET /free-beta   public: { on, until } while every paid lesson is open to all (lib/growth/growthConfig.ts freeBeta)
  */
-import { COIN, CoinError, walletOf } from '../lib/coins';
-import { freeBetaState, gemsOn, siteOrigin, type GemsFeature } from '../lib/growthConfig';
+import { COIN, CoinError, walletOf } from '../lib/gems/coins';
+import { freeBetaState, gemsOn, siteOrigin, type GemsFeature } from '../lib/growth/growthConfig';
 import { BASE_LANG, langOf } from '../lib/extensive';
-import { levelOf } from '../lib/xp';
+import { levelOf } from '../lib/gems/xp';
 import { CardError, answerTruth, cardsState, claimRecovery, drawCard, skipDare } from '../lib/cards';
-import { ChestError, oddsOf, openChest, type Drop } from '../lib/chests';
-import { ORDER_MINUTES, listPacks, orderWait, packCoins } from '../lib/gemOrders';
+import { ChestError, oddsOf, openChest, type Drop } from '../lib/gems/chests';
+import { ORDER_MINUTES, listPacks, orderWait, packCoins } from '../lib/gems/gemOrders';
 import { HelpError, hintsFor, leaveHint, useHint } from '../lib/help';
-import { notify as coopNotify } from '../lib/coopHub';
-import { CoopError, answerCoop, chatCoop, createCoop, findCoop, getState, joinCoop, leaveCoop, listCoop, lockCoop, nextCoop, pingCoop, playCoop, readyCoop, startCoop } from '../lib/coop';
-import { cancelQueue, joinQueue, matchStatus, sweepQueue } from '../lib/match';
-import { invite, invitees } from '../lib/coopInvite';
-import { countryOf, getCountry, guessCountry } from '../lib/country';
-import { joinVoice } from '../lib/voice';
-import { RoomError, answerRoom, createRoom, joinRoom, listRooms, roomView, sweepRooms } from '../lib/rooms';
+import { notify as coopNotify } from '../lib/rooms/coopHub';
+import { CoopError, answerCoop, chatCoop, createCoop, findCoop, getState, joinCoop, leaveCoop, listCoop, lockCoop, nextCoop, pingCoop, playCoop, readyCoop, startCoop } from '../lib/rooms/coop';
+import { cancelQueue, joinQueue, matchStatus, sweepQueue } from '../lib/rooms/match';
+import { invite, invitees } from '../lib/rooms/coopInvite';
+import { countryOf, getCountry, guessCountry } from '../lib/growth/country';
+import { joinVoice } from '../lib/rooms/voice';
+import { RoomError, answerRoom, createRoom, joinRoom, listRooms, roomView, sweepRooms } from '../lib/rooms/rooms';
 import { SHARE_KINDS, badgeNames, newShareId, ogPage, shareFacts, shareSvg, shareText, sharePng, type ShareKind } from '../lib/share';
-import { getReceivingAccount } from '../lib/sepayBankAccount';
-import { addVat, breakdownFromPreTax } from '../lib/vat';
+import { getReceivingAccount } from '../lib/payments/sepayBankAccount';
+import { addVat, breakdownFromPreTax } from '../lib/payments/vat';
 import { newPaymentCode } from './paymentCode';
 
 const STATUS: Record<string, number> = { BAD_REQUEST: 400, NO_ROOM: 404, NO_CHEST: 404, NO_HINT: 404, NO_OPEN: 404 };
@@ -168,7 +168,7 @@ export function registerGemsRoutes(router: any, context: any) {
 	router.post('/coins/orders', learner('purchase', async (req, res, userId) => {
 		const pack = await database('xu_packs').where({ code: String(req.body?.pack_code || ''), active: true }).first();
 		if (!pack) return res.status(404).json({ success: false, code: 'NO_PACK' });
-		// The very first top-up of an account gets the pack's first_mult (lib/gemOrders.ts decides again when it is paid)
+		// The very first top-up of an account gets the pack's first_mult (lib/gems/gemOrders.ts decides again when it is paid)
 		const isFirst = !(await database('coin_events').where({ user_id: userId, reason: 'purchase' }).first('id'));
 		const account = await getReceivingAccount(context);
 		if (!account) return res.status(503).json({ success: false, error: 'Payment is not available right now, please try again in a few minutes.' });
@@ -315,14 +315,14 @@ export function registerGemsRoutes(router: any, context: any) {
 
 	// ── Đấu & Luyện cùng: realtime rooms for two (pushed over the WebSocket, polled as a fallback) ─────
 	router.get('/coop', learner('rooms', async (_req, res, userId) => {
-		// the old rooms played at different times (lib/rooms.ts) are no longer made, but the ones still open must close and refund
+		// the old rooms played at different times (lib/rooms/rooms.ts) are no longer made, but the ones still open must close and refund
 		if (userId) {
 			sweepRooms(database).catch(() => null);
 			sweepQueue(database).catch(() => null);
 		}
 		return res.json({ success: true, data: { ...(await listCoop(database, userId || null)), balance: userId ? (await walletOf(database, userId, 0)).coins : 0 } });
 	}, { on: false }, true));
-	// Country of the learner, from the IP of the request (lib/country.ts); same-country learners are matched first
+	// Country of the learner, from the IP of the request (lib/growth/country.ts); same-country learners are matched first
 	router.get('/country', learner(null, async (req, res, userId) => res.json({ success: true, data: await getCountry(database, userId, req) })));
 	// Tìm trận: join the queue of a fee, poll the status, leave
 	router.post('/match', learner('rooms', async (req, res, userId) => { await getCountry(database, userId, req); return res.json({ success: true, data: await joinQueue(database, userId, Number(req.body?.fee), req.body?.mode === 'practice' ? 'practice' : 'duel') }); }));

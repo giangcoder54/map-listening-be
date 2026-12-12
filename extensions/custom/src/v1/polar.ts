@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto'
 import type { Router } from 'express'
-import { notifyAdmin } from '../lib/telegram'
-import { voidConversion } from '../lib/referrals'
-import { chargebackCoinOrder, orderWait, packCoins } from '../lib/gemOrders'
-import { gemsOn } from '../lib/growthConfig'
+import { notifyAdmin } from '../lib/growth/telegram'
+import { voidConversion } from '../lib/growth/referrals'
+import { chargebackCoinOrder, orderWait, packCoins } from '../lib/gems/gemOrders'
+import { gemsOn } from '../lib/growth/growthConfig'
 import {
   polarRequest,
   polarSiteUrl,
   verifyPolarSignature,
-} from '../lib/polar'
+} from '../lib/payments/polar'
 
 /**
  * Thanh toán thẻ quốc tế qua Polar: chỉ bán gói Kim cương.
@@ -18,7 +18,7 @@ import {
  *   POST /v1/polar-webhook        -> Polar báo đơn đã trả tiền / đã hoàn tiền
  *
  * Đơn là một dòng `purchase_histories` chuyển `pending` -> `published`; Kim cương được cộng một lần
- * (lib/gemOrders.ts). Với đơn Polar: `transfer_code` = id phiên checkout (hoặc id order khi trả qua link
+ * (lib/gems/gemOrders.ts). Với đơn Polar: `transfer_code` = id phiên checkout (hoặc id order khi trả qua link
  * không có đơn chờ), `amount` / `price_original` tính bằng CENT.
  */
 
@@ -61,7 +61,7 @@ function idOfPolarOrder(orderId: string) {
 
 /**
  * A paid Kim cương order: its row goes pending -> published through ItemsService, so the hook
- * purchase_histories.items.update pays the Kim cương once (lib/gemOrders.ts creditCoinOrder), as for a bank transfer.
+ * purchase_histories.items.update pays the Kim cương once (lib/gems/gemOrders.ts creditCoinOrder), as for a bank transfer.
  */
 async function settleCoinOrder(order: any, pack: any, userId: string, context: any): Promise<string> {
   const schema = await context.getSchema()

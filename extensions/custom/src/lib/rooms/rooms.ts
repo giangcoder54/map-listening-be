@@ -7,11 +7,11 @@
  * a tie still by splitting. Kim cương are not money: nothing here can be taken out of the app.
  * A room not full by its deadline gives every fee back; a player who has not finished by the deadline scores 0.
  */
-import { COIN, CoinError, earnCoins, lockPurse, spend } from './coins';
-import { secureRand } from './chests';
-import { vnDay } from './days';
-import { BASE_LANG } from './extensive';
-import { isEstablished } from './trust';
+import { COIN, CoinError, earnCoins, lockPurse, spend } from '../gems/coins';
+import { secureRand } from '../gems/chests';
+import { vnDay } from '../days';
+import { BASE_LANG } from '../extensive';
+import { isEstablished } from '../growth/trust';
 
 export const FEES = [10, 20, 50, 100];
 const DAY_MS = 86400_000;
@@ -77,7 +77,7 @@ export async function joinRoom(db: any, userId: string, roomId: string, today = 
 		if (await trx('room_members').where({ room_id: roomId, user_id: userId }).first('user_id')) throw new RoomError('JOINED');
 		const n = Number((await trx('room_members').where('room_id', roomId).count('* as n').first())?.n) || 0;
 		if (n >= room.size) throw new RoomError('FULL');
-		// A paid room moves Kim cương between players: not from a throwaway account (lib/trust.ts)
+		// A paid room moves Kim cương between players: not from a throwaway account (lib/growth/trust.ts)
 		if (room.fee > 0 && !(await isEstablished(trx, userId))) throw new RoomError('NEW_ACCOUNT');
 		await pay(trx, userId, roomId, room.fee, today);
 		await trx('room_members').insert({ room_id: roomId, user_id: userId });

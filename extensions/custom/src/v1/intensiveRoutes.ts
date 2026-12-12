@@ -5,7 +5,7 @@
  *   GET  /intensive/lessons/:key                one passage to play: the video, the gist question, the sentences' times (never their text)
  *   POST /intensive/lessons/:key/start          a signed-in learner gets an attempt (guests play without one),
  *                                               or the unfinished one with what was typed (resume); { fresh: true } starts over
- *   POST /intensive/lessons/:key/unlock         buy a premium passage with Kim cương (kept for good; lib/contentUnlocks.ts)
+ *   POST /intensive/lessons/:key/unlock         buy a premium passage with Kim cương (kept for good; lib/gems/contentUnlocks.ts)
  *   POST /intensive/lessons/:key/gist           { choice, round?: 1|2, attempt_id? } -> saved (never marked: the answer is on the result)
  *   POST /intensive/ladder                      { sentence_id, typed, used, done[], avoid[] } -> the narrowing ladder for a content key word still missed: a clear line with a blank ({ before, after }; none: clip null)
  *   POST /intensive/ladder/clear                { sentence_id, typed, done[], heard } -> heard (typed the missing word)
@@ -34,7 +34,7 @@
  * Guests can play free passages; nothing is saved for them.
  */
 import { applyEvidence, intensiveAnswers, intensiveEvidence } from '../lib/evidence';
-import { recordAnswers } from '../lib/ability';
+import { recordAnswers } from '../lib/level/ability';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { dueReviews } from '../lib/reviewDue';
 import { subsOfLines } from '../lib/lines';
@@ -47,10 +47,10 @@ import { thumbOf } from '../lib/extensive';
 import { TOPIC_JOINS, interestOf, lessonTopicSql, rankAll, topicsParam } from '../lib/recommend';
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { UUID_RE } from '../lib/lessons';
-import { accessOf, type Access } from '../lib/contentUnlocks';
-import { COIN, CoinError, earnCoins, unlockContent, walletOf } from '../lib/coins';
+import { accessOf, type Access } from '../lib/gems/contentUnlocks';
+import { COIN, CoinError, earnCoins, unlockContent, walletOf } from '../lib/gems/coins';
 import { isStaff } from '../lib/staff';
-import { MAX_FREEZES, recordPractice, vnDay } from '../lib/xp';
+import { MAX_FREEZES, recordPractice, vnDay } from '../lib/gems/xp';
 import { touchStudy } from '../lib/studyTime';
 import { aiConfigured } from '../lib/ai';
 import { bareKey, explainBatch, missWords, type BatchSentence, type ExplainItem } from '../lib/ilExplain';

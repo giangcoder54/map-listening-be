@@ -1,9 +1,9 @@
 /**
- * A finished room (Đấu or Luyện cùng) into each player's skills, like any other practice (lib/ability.ts).
+ * A finished room (Đấu or Luyện cùng) into each player's skills, like any other practice (lib/level/ability.ts).
  * Only what a player did alone counts: in Luyện cùng that is the first typing, before the two talked.
  */
-import { recordAnswers, type Answer } from './ability';
-import { diffWords, isRight, tokens } from './intensive';
+import { recordAnswers, type Answer } from '../level/ability';
+import { diffWords, isRight, tokens } from '../intensive';
 
 type Db = any;
 const clipItem = (id: string, right: boolean): Answer => ({ item: { source: 'clip', sourceId: id }, right });

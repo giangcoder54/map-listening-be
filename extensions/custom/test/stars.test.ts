@@ -11,8 +11,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { COIN, applyCoinSettings, earnCoins } from '../src/lib/coins';
-import { canAfford, playStar, starCheck, starStakes, starSummary, starValue, starsUsed } from '../src/lib/stars';
+import { COIN, applyCoinSettings, earnCoins } from '../src/lib/gems/coins';
+import { canAfford, playStar, starCheck, starStakes, starSummary, starValue, starsUsed } from '../src/lib/gems/stars';
 
 const PNPM = '/directus/node_modules/.pnpm';
 const knexDir = readdirSync(PNPM).find((d) => d.startsWith('knex@'));

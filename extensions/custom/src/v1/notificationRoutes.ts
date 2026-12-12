@@ -8,7 +8,7 @@
  * event (retest_due) is written here, the first time the learner asks after that date: no nightly job needed.
  */
 import { notify } from '../lib/notify';
-import { levelNotices } from '../lib/levelNotices';
+import { levelNotices } from '../lib/level/levelNotices';
 
 export function registerNotificationRoutes(router: any, context: any) {
 	const { database, logger } = context;

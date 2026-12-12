@@ -1,5 +1,5 @@
 /**
- * Referral, affiliate and coupon endpoints for learners (see lib/referrals.ts).
+ * Referral, affiliate and coupon endpoints for learners (see lib/growth/referrals.ts).
  *
  *   POST  /referral/click          a visit through ?ref=CODE (public): is the code valid?
  *   GET   /referral/me             my link, code and invite stats
@@ -13,11 +13,11 @@
  *   POST  /promotions/validate     can I use this code? (a coupon or a friend's invite code)
  *   POST  /attribution/attach      where the signed-in user came from (UTM, first visit)
  */
-import { affiliateCountryAllowed, growthConfig, minPayout, siteOrigin } from '../lib/growthConfig';
-import { REF_CODE_RE, approvedAffiliate, maskEmail, ensureReferralCode, findReferrer, referrerDisplayName, codeTaken, changeReferralCode } from '../lib/referrals';
-import { publicCode, resolveCode } from '../lib/promotions';
-import { notifyAdmin } from '../lib/telegram';
-import { attachAttribution } from '../lib/attribution';
+import { affiliateCountryAllowed, growthConfig, minPayout, siteOrigin } from '../lib/growth/growthConfig';
+import { REF_CODE_RE, approvedAffiliate, maskEmail, ensureReferralCode, findReferrer, referrerDisplayName, codeTaken, changeReferralCode } from '../lib/growth/referrals';
+import { publicCode, resolveCode } from '../lib/gems/promotions';
+import { notifyAdmin } from '../lib/growth/telegram';
+import { attachAttribution } from '../lib/growth/attribution';
 
 const ANON_ID_RE = /^[A-Za-z0-9-]{16,64}$/;
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');

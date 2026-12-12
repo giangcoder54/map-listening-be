@@ -3,7 +3,7 @@
  * checker as Intensive (spelling slips pass, another real word does not), against the asked phrase and the right option.
  * Casual forms count both ways: "gonna" = "going to".
  */
-import { bare, diffWords, isRight, tokens } from './ilGrade';
+import { bare, diffWords, isRight, tokens } from '../ilGrade';
 
 const EXPAND: [RegExp, string][] = [
 	[/\bgonna\b/g, 'going to'], [/\bwanna\b/g, 'want to'], [/\bgotta\b/g, 'got to'], [/\bkinda\b/g, 'kind of'], [/\bsorta\b/g, 'sort of'],

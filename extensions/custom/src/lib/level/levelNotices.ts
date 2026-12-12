@@ -1,17 +1,17 @@
 /**
  * The Level system's bell notices (docs/system-design.md 9). The ones that come from the clock are written when the
  * learner's bell is read, the first time after their moment has come: a bell is only seen on the site, so no job needed.
- * "You moved up" is an event and is written by lib/levelTest.ts.
+ * "You moved up" is an event and is written by lib/level/levelTest.ts.
  *
  *   study_reminder   after the reminder hour (19:00 unless the learner set one), nothing studied today
  *   test_open        Saturday's test is open and not handed in
  *   test_last_call   Sunday from 20:00, still not handed in
  *   week_result      from Monday, last week's test result
  */
-import { notify } from './notify';
+import { notify } from '../notify';
 import { weekStartOf } from './planner';
 import { testState } from './levelTest';
-import { vnDay } from './days';
+import { vnDay } from '../days';
 
 const vnTime = (now: Date) => new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(11, 16);
 const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);

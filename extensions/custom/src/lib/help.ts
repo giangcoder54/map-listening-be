@@ -4,9 +4,9 @@
  * when a hint is used by someone else, up to COIN.help.perDay times a day. No chat, no names: a hint is
  * one short line of a fixed kind, and it must not hold a word of the answer.
  */
-import { COIN, earnCoins } from './coins';
+import { COIN, earnCoins } from './gems/coins';
 import { vnDay } from './days';
-import { isEstablished } from './trust';
+import { isEstablished } from './growth/trust';
 
 /** Rewards a helper can get from one learner a day */
 const HELP_PER_USER_DAY = 3;
@@ -69,7 +69,7 @@ export async function useHint(db: any, userId: string, hintId: string, today = v
 		await trx('help_hints').where('id', hintId).increment('uses', 1);
 		const todayCount = Number((await trx('coin_events').where({ user_id: hint.user_id, reason: 'help', day: today }).count('* as n').first())?.n) || 0;
 		let rewarded = false;
-		// Paid only for a use by an established account (lib/trust.ts), and at most HELP_PER_USER_DAY a day from one
+		// Paid only for a use by an established account (lib/growth/trust.ts), and at most HELP_PER_USER_DAY a day from one
 		// learner to one helper: a throwaway account cannot feed its owner's hints
 		const fromThem = todayCount < COIN.help.perDay ? Number((await trx('coin_events').where({ user_id: hint.user_id, reason: 'help', day: today }).whereRaw(`meta->>'from' = ?`, [userId]).count('* as n').first())?.n) || 0 : 0;
 		if (todayCount < COIN.help.perDay && COIN.help.reward > 0 && fromThem < HELP_PER_USER_DAY && (await isEstablished(trx, userId))) {

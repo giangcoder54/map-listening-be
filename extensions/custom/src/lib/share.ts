@@ -8,8 +8,8 @@
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { engagementOf } from './xp';
-import { starSummary } from './stars';
+import { engagementOf } from './gems/xp';
+import { starSummary } from './gems/stars';
 import { BASE_LANG } from './extensive';
 
 /** Badge names in one language; a code with no row there is missing from the map (the caller falls back to badges.name_vi) */

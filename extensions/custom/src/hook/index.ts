@@ -1,4 +1,4 @@
-import { rankWindows } from '../lib/levelTest';
+import { rankWindows } from '../lib/level/levelTest';
 import { defineHook } from '@directus/extensions-sdk';
 import { registerSepayRawBody } from './sepayRawBody';
 import { registerLessonReadyCheck } from './lessonReadyCheck';
@@ -6,14 +6,14 @@ import { registerLessonTextCase } from './lessonTextCase';
 import { registerEditorScope } from './editorScope';
 import { registerGoogleAvatar } from './googleAvatar';
 import { registerDefaultRole } from './defaultRole';
-import { recordConversion, voidConversion } from '../lib/referrals';
-import { refreshGrowthConfig } from '../lib/growthConfig';
-import { creditCoinOrder } from '../lib/gemOrders';
-import { sweepRooms } from '../lib/rooms';
-import { sweepCoop } from '../lib/coop';
-import { drop as coopDrop, startTicker as startCoopTicker, subscribe as coopSubscribe } from '../lib/coopHub';
-import { nightlyCoinJob } from '../lib/coinLedger';
-import { notifyAdmin } from '../lib/telegram';
+import { recordConversion, voidConversion } from '../lib/growth/referrals';
+import { refreshGrowthConfig } from '../lib/growth/growthConfig';
+import { creditCoinOrder } from '../lib/gems/gemOrders';
+import { sweepRooms } from '../lib/rooms/rooms';
+import { sweepCoop } from '../lib/rooms/coop';
+import { drop as coopDrop, startTicker as startCoopTicker, subscribe as coopSubscribe } from '../lib/rooms/coopHub';
+import { nightlyCoinJob } from '../lib/gems/coinLedger';
+import { notifyAdmin } from '../lib/growth/telegram';
 
 export default defineHook((registerEvents, context) => {
 	const { filter, action } = registerEvents;
@@ -34,7 +34,7 @@ export default defineHook((registerEvents, context) => {
 	action('growth_settings.items.create', () => refreshGrowthConfig(context.database, context.logger));
 	action('growth_settings.items.update', () => refreshGrowthConfig(context.database, context.logger));
 
-	// Kim cương: totals per day for the admin stats + ledger check, at 03:00 Vietnam time (lib/coinLedger.ts)
+	// Kim cương: totals per day for the admin stats + ledger check, at 03:00 Vietnam time (lib/gems/coinLedger.ts)
 	registerEvents.schedule('40 * * * *', async () => { await nightlyCoinJob(context.database, notifyAdmin, context.logger); });
 
 	// Level system: the shared index of graded places follows the content (new, changed, unpublished; migration 2027-02-01)
@@ -42,7 +42,7 @@ export default defineHook((registerEvents, context) => {
 		await context.database.raw('SELECT learn_index_sync()').catch((e: any) => context.logger?.error?.(`[level] index sync failed: ${String(e)}`));
 	});
 
-	// Weekly test: "Top x%" once a window is closed (lib/levelTest.ts)
+	// Weekly test: "Top x%" once a window is closed (lib/level/levelTest.ts)
 	registerEvents.schedule('20 * * * *', async () => {
 		await rankWindows(context.database).catch((e: any) => context.logger?.error?.(`[level] ranking failed: ${String(e)}`));
 	});
@@ -67,7 +67,7 @@ export default defineHook((registerEvents, context) => {
 		await context.database.raw('DELETE FROM rate_hits WHERE until < now()').catch(() => null);
 	});
 
-	// Phong Dau: rooms past their deadline give the fees back or pay out, every 10 minutes (lib/rooms.ts)
+	// Phong Dau: rooms past their deadline give the fees back or pay out, every 10 minutes (lib/rooms/rooms.ts)
 	// Luyện cùng: rooms push their state over Directus's WebSocket (the browser sends { type: 'coop.sub', room })
 	startCoopTicker(context.database, context.logger);
 	action('websocket.message', ({ message, client }: any) => {

@@ -1,5 +1,5 @@
 /**
- * Runs and Xu (lib/runs.ts, lib/review.ts, lib/coins.ts, database/migrations/2026-11-02_rule_flow.sql).
+ * Runs and Xu (lib/runs.ts, lib/review.ts, lib/gems/coins.ts, database/migrations/2026-11-02_rule_flow.sql).
  *
  *   POST /listening-lab/lessons/:key/runs     start or resume a lesson   body: { anonymous_id?, restart? }
  *   POST /listening-lab/lessons/:key/test     skip-ahead test of one lesson (signed in)
@@ -27,19 +27,19 @@ import {
 	tilesFor, weakestForms, withRetry, type PoolClip, type RunItem,
 } from '../lib/runs';
 import { REVIEW } from '../lib/review';
-import { COIN, CoinError, buyFreeze, earnCoins, payRetest, streakDayXu, unlockLesson, walletOf, type CoinReason } from '../lib/coins';
-import { MAX_FREEZES, goalRunOf, lessonXp, recordPractice, vnDay, DEFAULT_GOAL } from '../lib/xp';
-import { recordAnswers } from '../lib/ability';
+import { COIN, CoinError, buyFreeze, earnCoins, payRetest, streakDayXu, unlockLesson, walletOf, type CoinReason } from '../lib/gems/coins';
+import { MAX_FREEZES, goalRunOf, lessonXp, recordPractice, vnDay, DEFAULT_GOAL } from '../lib/gems/xp';
+import { recordAnswers } from '../lib/level/ability';
 import { mixUps } from '../lib/mixups';
 import { mistakeOf, type Mistake } from '../lib/mistakes';
 import { normalizeAnswer } from './engagementRoutes';
 import { subsOf } from '../lib/subs';
-import { CHALLENGE, beatsOf, cachedItemStats, challengeItems, lastClosedWeek, loadChallenges, priceOf, scoreOf, stateOf, withLessons, type ChallengeRow } from '../lib/challenges';
-import { unlockBankVideo, unlockChallenge } from '../lib/coins';
+import { CHALLENGE, beatsOf, cachedItemStats, challengeItems, lastClosedWeek, loadChallenges, priceOf, scoreOf, stateOf, withLessons, type ChallengeRow } from '../lib/gems/challenges';
+import { unlockBankVideo, unlockChallenge } from '../lib/gems/coins';
 import { BANK, bankFormat, bankPrice, bankWrong, loadBankItems, type BankItem } from '../lib/bank';
-import { STAR_MODES, STAR_PHASES, canAfford, playStar, starCheck, starStakes, starSummary, starsUsed } from '../lib/stars';
-import { freeBeta, gemsOn } from '../lib/growthConfig';
-import { takeItem, useItem } from '../lib/chests';
+import { STAR_MODES, STAR_PHASES, canAfford, playStar, starCheck, starStakes, starSummary, starsUsed } from '../lib/gems/stars';
+import { freeBeta, gemsOn } from '../lib/growth/growthConfig';
+import { takeItem, useItem } from '../lib/gems/chests';
 import { onAnswer as cardsOnAnswer } from '../lib/cards';
 import { clipOut, lessonTranslations, readClips, registerLearner, wrongOf } from './lessonRoutes';
 
@@ -110,7 +110,7 @@ async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, answerMo
 			tries: item.tries || 0,
 			clip: asked,
 			questions: (row.questions || null) as Record<string, string> | null,
-			// Ngôi sao: what the question is worth, and whether it can take a star now (lib/stars.ts)
+			// Ngôi sao: what the question is worth, and whether it can take a star now (lib/gems/stars.ts)
 			// A star only on the clips the team marked (listening_clips.star_on); value = won when right, lose = lost when wrong
 			...(() => { const s = starStakes(row, format); return { value: s.win, lose: s.lose }; })(),
 			star_ok: !!row.star_on && STAR_PHASES.includes(item.phase) && !item.result && !((Number(item.tries) || 0) > 0),
@@ -519,7 +519,7 @@ export function registerRunRoutes(router: any, context: any) {
 				const hint = body.hint === true;
 				const correct = !hint && isRight(clip, item.format, given);
 				const trap = clipRow.role === 'trap';
-				// Ngôi sao: a bet on this answer (lib/stars.ts). One try, no hearts; the purse must cover what it can lose.
+				// Ngôi sao: a bet on this answer (lib/gems/stars.ts). One try, no hearts; the purse must cover what it can lose.
 				let starWorth = 0;
 				let starLose = 0;
 				// Items that go with a star: a gold star (x3 when right) and a shield (a miss costs nothing); each is used up with the star
@@ -903,7 +903,7 @@ export function registerRunRoutes(router: any, context: any) {
 		}
 	});
 
-	// ── Weekly challenge (lib/challenges.ts) ──────────────────────────────
+	// ── Weekly challenge (lib/gems/challenges.ts) ──────────────────────────────
 	type Card = ReturnType<typeof cardOf>;
 	/** One round as the pages show it, for this learner */
 	function cardOf(c: ChallengeRow, ctx: {

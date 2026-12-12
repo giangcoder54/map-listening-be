@@ -7,7 +7,7 @@
  * hook when an admin publishes the order by hand).
  */
 import { CoinError, earnCoins, lockPurse, takeBack } from './coins';
-import { notify } from './notify';
+import { notify } from '../notify';
 
 export type Pack = { code: string; price_vnd: number; coins: number; bonus_pct: number; first_mult: number; active: boolean; sort: number };
 

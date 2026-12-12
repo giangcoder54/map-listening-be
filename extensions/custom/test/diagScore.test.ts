@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gradeItem, gradeTest, updateGroups, climb, contexts, counts, DEFAULT_RULES as R, type Item, type Evidence } from '../src/lib/diagScore';
+import { gradeItem, gradeTest, updateGroups, climb, contexts, counts, DEFAULT_RULES as R, type Item, type Evidence } from '../src/lib/diag/diagScore';
 
 const item = (id: string, part: string, group: string | null, family: string | null, level = 1): Item => ({
 	id, part, group, family, level, weight: level === 2 ? 1.5 : 1,

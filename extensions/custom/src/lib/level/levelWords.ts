@@ -8,7 +8,7 @@
  * database/migrations/2027-02-07_word_levels.sql). The team sets the level and the meaning in
  * /admin/library?tab=words; a word with no level is not asked.
  */
-import { subsOfLines } from './lines';
+import { subsOfLines } from '../lines';
 import type { Question } from './levelQuestions';
 
 type Db = any;

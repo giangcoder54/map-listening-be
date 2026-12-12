@@ -8,16 +8,16 @@
  *   GET  /diag/me                     the profile: level, % per error, main error, contexts, next retest
  *
  * Every learner-facing name comes from diag_group_translations / listen_level_translations, falling back to vi-VN.
- * The grading rules are lib/diagScore.ts (pure, shared with the browser); thresholds come from growth_settings.diag_rules.
+ * The grading rules are lib/diag/diagScore.ts (pure, shared with the browser); thresholds come from growth_settings.diag_rules.
  */
-import { gapOf } from '../lib/diagGap';
+import { gapOf } from '../lib/diag/diagGap';
 import { thumbOf } from '../lib/extensive';
-import { typedRight } from '../lib/diagTyped';
+import { typedRight } from '../lib/diag/diagTyped';
 import { wordKey } from '../lib/dict';
 import { fromDict } from './wordsRoutes';
 import { applyEvidence, loadRules } from '../lib/evidence';
-import { recordAnswers } from '../lib/ability';
-import { contexts, gradeItem, gradeTest, type AnswerIn, type Item, type PassageIn, type Question } from '../lib/diagScore';
+import { recordAnswers } from '../lib/level/ability';
+import { contexts, gradeItem, gradeTest, type AnswerIn, type Item, type PassageIn, type Question } from '../lib/diag/diagScore';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const shuffle = <T>(xs: T[]) => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j]!, a[i]!]; } return a; };

@@ -7,9 +7,9 @@
  *
  * Two shapes: pick one of the options, or `typed` = dictation of the missing words of an Intensive sentence (il_trap).
  */
-import { choicesFor, targetOf, type PoolClip } from './runs';
-import { answerOf } from './lessons';
-import { normalizeAnswer } from '../v1/engagementRoutes';
+import { choicesFor, targetOf, type PoolClip } from '../runs';
+import { answerOf } from '../lessons';
+import { normalizeAnswer } from '../../v1/engagementRoutes';
 import { wordQuestions } from './levelWords';
 
 type Db = any;
@@ -27,7 +27,7 @@ export type Question = {
 	answer_id: string; explain: string | null
 	/** dictation: the sentence around the gap and the words to type. No options. */
 	typed?: { before: string; after: string; answer: string }
-	/** a new word: the page asks what it means (lib/levelWords.ts). An empty video_id = the page reads `line` aloud */
+	/** a new word: the page asks what it means (lib/level/levelWords.ts). An empty video_id = the page reads `line` aloud */
 	word?: string
 	ipa?: string | null
 	/** for the card that teaches the word before asking: its meaning, kind and the sentence's translation */

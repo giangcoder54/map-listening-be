@@ -3,8 +3,8 @@
  * row (Directus admin, a singleton), else the env var, else the default below, so the
  * admin can change them without restarting anything. See docs/growth-roadmap.md in the web repo.
  */
-import { applyCoinSettings } from './coins';
-import { isStaff } from './staff';
+import { applyCoinSettings } from '../gems/coins';
+import { isStaff } from '../staff';
 
 type Settings = Record<string, any>;
 let settings: Settings = {};

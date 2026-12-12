@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { gapOf } from '../src/lib/diagGap.ts'
+import { gapOf } from '../src/lib/diag/diagGap'
 
 test('gapOf cuts the asked phrase out of its sentence', () => {
 	assert.deepEqual(gapOf('Do you understand power?', 'understand power'), { before: 'Do you', after: '?' })
@@ -9,8 +9,8 @@ test('gapOf cuts the asked phrase out of its sentence', () => {
 	assert.equal(gapOf('Nothing here', 'absent words'), null)
 })
 
-import { typedRight } from '../src/lib/diagTyped.ts'
-import { gradeItem } from '../src/lib/diagScore.ts'
+import { typedRight } from '../src/lib/diag/diagTyped'
+import { gradeItem } from '../src/lib/diag/diagScore'
 
 test('typed answers: spelling slips pass, another real word does not, casual forms count', () => {
 	assert.equal(typedRight(['understand power'], 'Understand Power.'), true)

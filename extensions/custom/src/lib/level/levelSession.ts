@@ -1,17 +1,17 @@
 /**
  * Today and the session of the day, in the shapes the Level pages read (web repo src/services/levelService.ts).
- * The planner (lib/planner.ts) writes the session; this file shows it and takes the answers.
+ * The planner (lib/level/planner.ts) writes the session; this file shows it and takes the answers.
  * Practice is graded in the browser, and checked again here before it moves the learner's skills.
  */
 import { loadLevelRules, recordAnswers, skillsOf } from './ability';
-import { diffWords } from './intensive';
+import { diffWords } from '../intensive';
 import { keepWord, pickWords } from './levelWords';
-import { CoinError, earnCoins, spend } from './coins';
-import { freeBeta } from './growthConfig';
-import { vnDay } from './days';
+import { CoinError, earnCoins, spend } from '../gems/coins';
+import { freeBeta } from '../growth/growthConfig';
+import { vnDay } from '../days';
 import { planSession, weekStartOf, type Stage } from './planner';
 import { LevelError, familyNames, questionsOf } from './levelQuestions';
-import { answerLines } from './answerLines';
+import { answerLines } from '../answerLines';
 import { buyOffer, placementOffer, testState, windowTimes } from './levelTest';
 
 type Db = any;

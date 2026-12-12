@@ -1,5 +1,5 @@
 /**
- * Country of a learner, used by Tìm trận / Tìm bạn luyện (lib/match.ts) to pair people of the same country first.
+ * Country of a learner, used by Tìm trận / Tìm bạn luyện (lib/rooms/match.ts) to pair people of the same country first.
  *
  * Taken from the IP of the request: the header set by the proxy in front of Directus (Cloudflare `CF-IPCountry`, or the
  * CloudFront / Vercel equivalents). It is saved on the learner at each visit, so a learner who moves follows. Without

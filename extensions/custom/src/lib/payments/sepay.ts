@@ -1,6 +1,6 @@
-import { pickPaymentCode } from '../v1/paymentCode'
-import { creditCoinOrder } from './gemOrders'
-import { notifyAdmin } from './telegram'
+import { pickPaymentCode } from '../../v1/paymentCode'
+import { creditCoinOrder } from '../gems/gemOrders'
+import { notifyAdmin } from '../growth/telegram'
 
 export type SettleResult = 'activated' | 'already-settled' | 'no-match' | 'underpaid' | 'expired' | 'ignored'
 
@@ -14,7 +14,7 @@ export interface SepayTxInput {
 
 /**
  * Khớp một giao dịch SePay báo về với đơn hàng `purchase_histories` đang `pending`,
- * và nếu đủ tiền thì đánh dấu `published` rồi cộng Kim cương (lib/gemOrders.ts, một lần mỗi đơn).
+ * và nếu đủ tiền thì đánh dấu `published` rồi cộng Kim cương (lib/gems/gemOrders.ts, một lần mỗi đơn).
  *
  * Idempotent: dùng `updateByQuery` với điều kiện `status = 'pending'` ngay trong câu
  * update, nên nếu SePay gọi lại webhook (retry) hoặc admin đã tự publish tay trước đó,

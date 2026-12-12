@@ -6,8 +6,8 @@
  *   one writing per (source, ref): a lesson finished twice, a request sent twice, writes once
  *   one row lock per learner (learner_profile FOR UPDATE), so two lessons finishing together do not lose a place
  */
-import { DEFAULT_RULES, climb, contexts, rulesOf, updateGroups, pctOfGroup, type Evidence, type Groups, type Rules } from './diagScore';
-import type { Answer } from './ability';
+import { DEFAULT_RULES, climb, contexts, rulesOf, updateGroups, pctOfGroup, type Evidence, type Groups, type Rules } from './diag/diagScore';
+import type { Answer } from './level/ability';
 
 type Db = any;
 
@@ -30,7 +30,7 @@ export async function applyEvidence(db: Db, userId: string, source: string, ref:
 		}
 		const groups = updateGroups((p.groups || {}) as Groups, list, ref, rules, opts.setLevel != null ? null : level);
 		const cl = opts.setLevel != null ? { climb: { last: [], refs: [] }, up: false } : climb(p.climb, list, ref, level, rules);
-		// Practice never moves the level: only the weekly test does (lib/levelTest.ts)
+		// Practice never moves the level: only the weekly test does (lib/level/levelTest.ts)
 		const levelUp = false;
 		// contexts from the latest places that carry a speed or an accent
 		const recent = await trx('profile_evidence').where('user_id', userId).where((b: any) => b.whereNotNull('wpm').orWhereNotNull('accent'))
@@ -101,7 +101,7 @@ export async function intensiveEvidence(db: Db, attemptId: string, lessonId: str
 }
 
 /**
- * Intensive for the level system (lib/ability.ts): the gist question, and each trap of the first round as a place of
+ * Intensive for the level system (lib/level/ability.ts): the gist question, and each trap of the first round as a place of
  * the shared index. A trap is heard when none of its words was missed; a trap with a word the learner did not know
  * says nothing about the ear and is left out.
  */

@@ -11,9 +11,9 @@
  * discount created on Polar, used for card checkouts.
  */
 import Decimal from 'decimal.js';
-import { sameMailbox } from './fraud';
-import { growthConfig } from './growthConfig';
-import { findReferrer, hasPaidOrder, referrerDisplayName } from './referrals';
+import { sameMailbox } from '../growth/fraud';
+import { growthConfig } from '../growth/growthConfig';
+import { findReferrer, hasPaidOrder, referrerDisplayName } from '../growth/referrals';
 
 export type PromotionRow = {
 	id: string;

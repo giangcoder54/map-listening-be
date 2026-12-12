@@ -9,12 +9,12 @@
  *   PUT  /admin/free-beta            { on: boolean, until: 'YYYY-MM-DD' | null }  every paid lesson open to all
  *                                    (growth_settings.free_beta, 2027-01-21_free_beta.sql); in force at once
  *
- * Past days come from coin_daily (lib/coinLedger.ts); today is counted live from coin_events.
+ * Past days come from coin_daily (lib/gems/coinLedger.ts); today is counted live from coin_events.
  * Team and test accounts (directus_users.is_internal) are left out, as in the admin dashboard.
  */
-import { COIN } from '../lib/coins';
-import { freeBetaState, gemsFlags, refreshGrowthConfig } from '../lib/growthConfig';
-import { rollupCoinDaily, dayBefore } from '../lib/coinLedger';
+import { COIN } from '../lib/gems/coins';
+import { freeBetaState, gemsFlags, refreshGrowthConfig } from '../lib/growth/growthConfig';
+import { rollupCoinDaily, dayBefore } from '../lib/gems/coinLedger';
 import { vnDay } from '../lib/days';
 
 /** Monday of the week of a 'YYYY-MM-DD' day */

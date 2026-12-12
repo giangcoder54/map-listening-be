@@ -16,8 +16,8 @@ import { randomUUID } from 'node:crypto';
 import {
 	GOAL_DAYS_FOR_REWARD, LEVELS, MAX_FREEZES, XP,
 	engagementOf, lessonXp, levelOf, recordPractice, type NewReward,
-} from '../src/lib/xp';
-import { COIN } from '../src/lib/coins';
+} from '../src/lib/gems/xp';
+import { COIN } from '../src/lib/gems/coins';
 
 // knex as Directus has it: pnpm keeps it (and pg next to it) in /directus/node_modules/.pnpm
 const PNPM = '/directus/node_modules/.pnpm';

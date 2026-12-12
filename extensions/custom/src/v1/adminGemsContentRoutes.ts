@@ -7,10 +7,10 @@
  *   /admin/gems/packs    top-up packs (VND price; Polar product id for card payment, its USD price read from Polar)
  *   /admin/gems/orders   top-ups paid or waiting; POST .../chargeback takes the Kim cương back
  */
-import { worthOf, type Drop } from '../lib/chests';
-import { chargebackCoinOrder, packCoins } from '../lib/gemOrders';
-import { CoinError } from '../lib/coins';
-import { polarPackProduct } from '../lib/polar';
+import { worthOf, type Drop } from '../lib/gems/chests';
+import { chargebackCoinOrder, packCoins } from '../lib/gems/gemOrders';
+import { CoinError } from '../lib/gems/coins';
+import { polarPackProduct } from '../lib/payments/polar';
 
 const int = (v: any, min: number, max: number) => {
 	const n = Number(v);

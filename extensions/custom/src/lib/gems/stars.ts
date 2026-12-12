@@ -7,12 +7,12 @@
  * (clip) takes a star once per learner, ever (star_uses, unique user + clip).
  *
  * The pure rules (starValue, starCheck) are tested without a database; playStar writes the
- * ledger through lib/coins.ts inside the caller's transaction (the answer route's, run row locked).
+ * ledger through lib/gems/coins.ts inside the caller's transaction (the answer route's, run row locked).
  */
 import { COIN, earnCoins, lockPurse, spend } from './coins';
 
 /** Runs that can carry a star: a challenge or a bank run says nothing until its end, so no bet there */
-/** A gold star (Ngôi sao vàng, an item) pays this many times when the answer is right */
+/** A gold star (Ngï¿½i sao vï¿½ng, an item) pays this many times when the answer is right */
 export const GOLD_MULT = 3;
 
 export const STAR_MODES = ['learn', 'lesson_test', 'skill_test', 'review'];

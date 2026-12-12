@@ -1,5 +1,5 @@
 /**
- * Diagnostic scoring, pure (no database, no imports): the SAME file runs on the server (lib/diagScore.ts) and in the
+ * Diagnostic scoring, pure (no database, no imports): the SAME file runs on the server (lib/diag/diagScore.ts) and in the
  * browser (web repo src/core/diagScore/index.ts, copied by scripts/sync-diag-score.mjs, like ilGrade). The browser uses it to
  * know which question needs a follow-up and when to stop early; the server grades again on submit and never trusts it.
  *

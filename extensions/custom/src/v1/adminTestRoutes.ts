@@ -18,7 +18,7 @@
 import { randomUUID } from 'crypto';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
-import { sizeOf, stockOf } from '../lib/levelTest';
+import { sizeOf, stockOf } from '../lib/level/levelTest';
 
 const STATUS = ['draft', 'trial', 'test', 'practice', 'retired'];
 const BASE = 'vi-VN';

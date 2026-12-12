@@ -1,7 +1,7 @@
 import type { Response, Router } from 'express'
 import { Buffer } from 'node:buffer'
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { settleSepayTransaction } from '../lib/sepay'
+import { settleSepayTransaction } from '../lib/payments/sepay'
 
 
 const SIGNATURE_TOLERANCE_SECONDS = 300

@@ -15,7 +15,7 @@
  * learner has finished the lesson.
  */
 import { UUID_RE, answerOf, loadLessonGraph, type LessonGraph, type LessonRow } from '../lib/lessons';
-import { COIN } from '../lib/coins';
+import { COIN } from '../lib/gems/coins';
 import { masteryOf } from '../lib/review';
 
 const badKey = (key: string) => !key || key.length > 64;
@@ -530,7 +530,7 @@ export function registerLessonRoutes(router: any, context: any) {
 		const userId = req.accountability?.user ?? null;
 		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 		try {
-			// Answers per Vietnam day: one row a day in user_daily_stats (lib/xp.ts)
+			// Answers per Vietnam day: one row a day in user_daily_stats (lib/gems/xp.ts)
 			const rows = (await database.raw(`
 				SELECT to_char(day, 'YYYY-MM-DD') AS day, attempts AS count
 				FROM user_daily_stats

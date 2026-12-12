@@ -6,7 +6,7 @@
  *                             (the quote is already English). data is null while no quote is approved.
  */
 import { langOf } from '../lib/extensive';
-import { vnDay } from '../lib/xp';
+import { vnDay } from '../lib/gems/xp';
 
 export function registerQuoteRoutes(router: any, context: any) {
 	const { database, logger } = context;

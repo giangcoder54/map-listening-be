@@ -14,7 +14,7 @@
  */
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
-import { PHRASE_KINDS, wordQuestions } from '../lib/levelWords';
+import { PHRASE_KINDS, wordQuestions } from '../lib/level/levelWords';
 
 const LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1'];
 const BASE = 'vi-VN';

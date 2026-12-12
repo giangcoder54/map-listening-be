@@ -6,7 +6,7 @@
  *
  * The board itself is GET /leaderboard?scope=friends (engagementRoutes.ts).
  */
-import { findReferrer } from '../lib/referrals';
+import { findReferrer } from '../lib/growth/referrals';
 import { publicName } from './engagementRoutes';
 import { UUID_RE } from '../lib/lessons';
 

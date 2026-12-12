@@ -20,7 +20,7 @@ import { gradeOf, masteryOf, schedule } from '../src/lib/review';
 import { contractionMixUps, mixUps } from '../src/lib/mixups';
 import { mistakeOf } from '../src/lib/mistakes';
 import { Rating } from 'ts-fsrs';
-import { COIN, CoinError, buyFreeze, earnCoins, payAiCheck, refundAiCheck, streakDayXu, unlockLesson } from '../src/lib/coins';
+import { COIN, CoinError, buyFreeze, earnCoins, payAiCheck, refundAiCheck, streakDayXu, unlockLesson } from '../src/lib/gems/coins';
 import { answerOf, loadLessonGraph } from '../src/lib/lessons';
 
 const PNPM = '/directus/node_modules/.pnpm';

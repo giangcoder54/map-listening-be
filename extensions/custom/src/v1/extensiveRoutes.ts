@@ -16,7 +16,7 @@
  *   POST /extensive/intro-seen                the intro cards were read
  *   POST /extensive/lessons/:key/unlock       buy a premium lesson with Kim cương (kept for good)
  *
- * Guests can play free lessons; nothing is saved for them. A premium lesson needs Premium or Kim cương (lib/contentUnlocks.ts).
+ * Guests can play free lessons; nothing is saved for them. A premium lesson needs Premium or Kim cương (lib/gems/contentUnlocks.ts).
  */
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { linesOf, subsOfLines } from '../lib/lines';
@@ -24,15 +24,15 @@ import { BASE_LANG, EL, RESUME_DAYS, SELF_RATINGS, isGood, langOf, levelRowOf, m
 import { UUID_RE } from '../lib/lessons';
 import { wordKey } from '../lib/dict';
 import { cleanIpa } from '../lib/meanings';
-import { accessOf, type Access } from '../lib/contentUnlocks';
-import { COIN, CoinError, earnCoins, unlockContent, walletOf } from '../lib/coins';
+import { accessOf, type Access } from '../lib/gems/contentUnlocks';
+import { COIN, CoinError, earnCoins, unlockContent, walletOf } from '../lib/gems/coins';
 import { isStaff } from '../lib/staff';
-import { MAX_FREEZES, recordPractice, vnDay } from '../lib/xp';
+import { MAX_FREEZES, recordPractice, vnDay } from '../lib/gems/xp';
 import { addStudySeconds } from '../lib/studyTime';
 import { interestOf, rankAll, topicsParam } from '../lib/recommend';
 import { elGoes, sharedCards } from '../lib/lessonCards';
 import { applyEvidence } from '../lib/evidence';
-import { recordAnswers } from '../lib/ability';
+import { recordAnswers } from '../lib/level/ability';
 
 const KEY_RE = /^[a-z0-9]{8}$/;
 

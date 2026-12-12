@@ -24,7 +24,7 @@
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { clientIp, isLimited } from '../lib/rateLimit';
-import { verifyTurnstile } from '../lib/turnstile';
+import { verifyTurnstile } from '../lib/growth/turnstile';
 import { notify } from '../lib/notify';
 
 const ANON_ID_RE = /^[A-Za-z0-9-]{16,64}$/;

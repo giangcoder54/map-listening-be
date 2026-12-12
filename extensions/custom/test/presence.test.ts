@@ -10,9 +10,9 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { COIN, applyCoinSettings, earnCoins } from '../src/lib/coins';
-import { PRESENCE_MS, createCoop, getState, joinCoop, pingCoop, startCoop, sweepPresence } from '../src/lib/coop';
-import { drop, subscribe, touchWatchers } from '../src/lib/coopHub';
+import { COIN, applyCoinSettings, earnCoins } from '../src/lib/gems/coins';
+import { PRESENCE_MS, createCoop, getState, joinCoop, pingCoop, startCoop, sweepPresence } from '../src/lib/rooms/coop';
+import { drop, subscribe, touchWatchers } from '../src/lib/rooms/coopHub';
 
 const PNPM = '/directus/node_modules/.pnpm';
 const knexDir = readdirSync(PNPM).find((d) => d.startsWith('knex@'));

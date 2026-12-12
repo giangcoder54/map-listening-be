@@ -11,12 +11,12 @@
  *   GET   /review/due             clips to review now (answer hidden)
  *   POST  /review/:clipId         { answer } -> right or wrong, next date
  *
- * XP, streak, freezes and rewards: lib/xp.ts (rules, the ledger, the reads). Days are Vietnam days.
+ * XP, streak, freezes and rewards: lib/gems/xp.ts (rules, the ledger, the reads). Days are Vietnam days.
  */
 import { PRACTICE, UUID_RE, acceptOf, answerOf, practicePrefsOf } from '../lib/lessons';
 import { reviewPrompt } from '../lib/reviewDue';
-import { freeBeta } from '../lib/growthConfig';
-import { DEFAULT_GOAL, TZ, XP, engagementOf, recordPractice } from '../lib/xp';
+import { freeBeta } from '../lib/growth/growthConfig';
+import { DEFAULT_GOAL, TZ, XP, engagementOf, recordPractice } from '../lib/gems/xp';
 
 export { TZ, XP };
 /** Days until the next review, by box (0 = just missed) */

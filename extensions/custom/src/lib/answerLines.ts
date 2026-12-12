@@ -4,7 +4,7 @@
  * (lib/lines.ts), else the caption lines that clips use.
  */
 import { subsOfLines } from './lines';
-import type { Question } from './levelQuestions';
+import type { Question } from './level/levelQuestions';
 
 type Db = any;
 export type Said = { start: number; end: number; tr: string | null };

@@ -13,7 +13,7 @@
  */
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
-import { vnDay } from '../lib/xp';
+import { vnDay } from '../lib/gems/xp';
 
 const STATUSES = ['draft', 'approved', 'retired'];
 const KINDS = ['il', 'el', 'cs'];

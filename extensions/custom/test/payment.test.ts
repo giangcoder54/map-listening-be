@@ -11,8 +11,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { earnCoins, spend } from '../src/lib/coins';
-import { ORDER_LIMIT, ORDER_MINUTES, chargebackCoinOrder, creditCoinOrder, firstCoins, orderWait, packCoins } from '../src/lib/gemOrders';
+import { earnCoins, spend } from '../src/lib/gems/coins';
+import { ORDER_LIMIT, ORDER_MINUTES, chargebackCoinOrder, creditCoinOrder, firstCoins, orderWait, packCoins } from '../src/lib/gems/gemOrders';
 
 const PNPM = '/directus/node_modules/.pnpm';
 const knexDir = readdirSync(PNPM).find((d) => d.startsWith('knex@'));

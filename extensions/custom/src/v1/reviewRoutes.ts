@@ -26,7 +26,7 @@ import { mixUps } from '../lib/mixups';
 import { masteryOf } from '../lib/review';
 import { readClips, wrongOf } from './lessonRoutes';
 import { cleanIpa, meaningFor, meaningPool, shorten } from '../lib/meanings';
-import { recordPractice, vnDay } from '../lib/xp';
+import { recordPractice, vnDay } from '../lib/gems/xp';
 import { CAP, KINDS, SECONDS, reviewPrompt, type Kind } from '../lib/reviewDue';
 
 const clean = (v: unknown, max = 600) => String(v ?? '').slice(0, max);

@@ -9,11 +9,11 @@
  * A lesson is played as a run (lib/runs.ts): the server draws its items from the pool.
  *
  * Premium: a lesson is locked for a free learner when its group, its skill or the lesson
- * itself is premium, unless they bought it with Xu (listening_unlocks, lib/coins.ts).
+ * itself is premium, unless they bought it with Xu (listening_unlocks, lib/gems/coins.ts).
  * Progress lives in listening_progress (one row per user x lesson).
- * Free beta (lib/growthConfig.ts freeBeta): nothing is locked.
+ * Free beta (lib/growth/growthConfig.ts freeBeta): nothing is locked.
  */
-import { freeBeta } from './growthConfig';
+import { freeBeta } from './growth/growthConfig';
 
 export type AnswerMode = 'one_answer' | 'per_clip';
 export type StepKey = 'type' | 'voice' | 'challenge' | 'more';
@@ -125,7 +125,7 @@ export async function loadLessonGraph(req: any, context: any) {
 		database('listening_groups').select('id', 'name', 'slug', 'sort', 'answer_mode', 'is_premium').where('status', 'published'),
 		database('listening_skills').select('id', 'group_id', 'name', 'slug', 'sort', 'category', 'is_premium').where('status', 'published'),
 		database('listening_lessons').select('id', 'skill_id', 'short_id', 'text', 'difficulty', 'is_premium', 'sort', 'learners_count', 'date_created', 'kind', 'review_of').where('status', 'published')
-			// Weekly challenge rounds (lib/challenges.ts) and the bank's own sentences (kind 'bank') are lessons too, never on the path
+			// Weekly challenge rounds (lib/gems/challenges.ts) and the bank's own sentences (kind 'bank') are lessons too, never on the path
 			.whereRaw(`coalesce(kind, 'pattern') NOT IN ('challenge', 'bank')`),
 		database('listening_groups_translations').select('listening_groups_id as owner', 'languages_code', 'description'),
 		database('listening_skills_translations').select('listening_skills_id as owner', 'languages_code', 'description', 'example'),

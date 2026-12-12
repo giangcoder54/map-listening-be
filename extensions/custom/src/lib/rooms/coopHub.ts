@@ -13,7 +13,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { advanceDue, getState, sweepPresence } from './coop';
-import { langOf } from './extensive';
+import { langOf } from '../extensive';
 
 type Sub = { client: any; user: string; since: number; lang: string };
 type Hub = { rooms: Map<string, Set<Sub>>; timers: Map<string, ReturnType<typeof setTimeout>>; started: boolean; id: string; safety: ReturnType<typeof setInterval> | null; presence?: ReturnType<typeof setInterval> | null };

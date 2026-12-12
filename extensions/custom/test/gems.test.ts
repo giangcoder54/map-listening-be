@@ -12,8 +12,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { COIN, CoinError, applyCoinSettings, earnCoins, spend, takeBack } from '../src/lib/coins';
-import { findMismatches, vnHour, dayBefore } from '../src/lib/coinLedger';
+import { COIN, CoinError, applyCoinSettings, earnCoins, spend, takeBack } from '../src/lib/gems/coins';
+import { findMismatches, vnHour, dayBefore } from '../src/lib/gems/coinLedger';
 import { weekOf, weeksOf } from '../src/v1/adminGemsRoutes';
 
 const PNPM = '/directus/node_modules/.pnpm';

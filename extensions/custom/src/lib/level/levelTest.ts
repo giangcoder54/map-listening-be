@@ -7,11 +7,11 @@
  * first 4 weeks (system-design.md 3.7), and the ranking after a window closes.
  * Not built yet: assembling ahead of 19:00.
  */
-import { notify } from './notify';
+import { notify } from '../notify';
 import { familiesOfLevel, loadLevelRules, recordAnswers, updateBar } from './ability';
-import { CoinError, earnCoins, spend } from './coins';
-import { vnDay } from './days';
-import { freeBeta } from './growthConfig';
+import { CoinError, earnCoins, spend } from '../gems/coins';
+import { vnDay } from '../days';
+import { freeBeta } from '../growth/growthConfig';
 import { PLAYABLE, planWeek, weekStartOf } from './planner';
 import { LevelError, familyNames, questionsOf } from './levelQuestions';
 

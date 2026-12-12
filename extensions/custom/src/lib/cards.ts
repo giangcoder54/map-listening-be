@@ -7,10 +7,10 @@
  *   truth  a question made from the library, graded by the server, one try, pays when right
  *   dare   a goal over many answers (50 right, 10 hard ones...), no expiry; while one is open there is no new card
  */
-import { COIN, CoinError, earnCoins, lockPurse, spend } from './coins';
-import { giveItem, openChest, secureRand, type Rand } from './chests';
+import { COIN, CoinError, earnCoins, lockPurse, spend } from './gems/coins';
+import { giveItem, openChest, secureRand, type Rand } from './gems/chests';
 import { vnDay } from './days';
-import { levelOf } from './xp';
+import { levelOf } from './gems/xp';
 import { BASE_LANG } from './extensive';
 
 export const SLOTS = 3;

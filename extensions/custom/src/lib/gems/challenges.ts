@@ -10,7 +10,7 @@
  * Closed rounds stay playable: last week's round free, older ones cost Xu (Premium free), bought
  * for good like a lesson (listening_unlocks).
  */
-import { FORMATS, type Format, type RunItem } from './runs';
+import { FORMATS, type Format, type RunItem } from '../runs';
 
 export const CHALLENGE = {
 	/** Xu to open an old round, when the row sets none */

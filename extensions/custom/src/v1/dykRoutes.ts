@@ -12,9 +12,9 @@
  * repeat rule is dropped, so the page never has no card while approved ones exist.
  */
 import { BASE_LANG, langOf } from '../lib/extensive';
-import { vnDay } from '../lib/xp';
-import { earnCoins } from '../lib/coins';
-import { freeBeta, gemsOn } from '../lib/growthConfig';
+import { vnDay } from '../lib/gems/xp';
+import { earnCoins } from '../lib/gems/coins';
+import { freeBeta, gemsOn } from '../lib/growth/growthConfig';
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const REPEAT_DAYS = 60;

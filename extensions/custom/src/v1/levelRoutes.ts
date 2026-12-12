@@ -17,9 +17,9 @@
  */
 import { UUID_RE } from '../lib/lessons';
 import { langOf } from '../lib/extensive';
-import { LevelError } from '../lib/levelQuestions';
-import { extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, today } from '../lib/levelSession';
-import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/levelTest';
+import { LevelError } from '../lib/level/levelQuestions';
+import { extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, today } from '../lib/level/levelSession';
+import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/level/levelTest';
 
 export function registerLevelRoutes(router: any, context: any) {
 	const { database, logger } = context;

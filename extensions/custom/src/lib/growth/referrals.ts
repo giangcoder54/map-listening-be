@@ -12,9 +12,9 @@
  *     buyer's orders in the next AFFILIATE_COMMISSION_MONTHS months, renewals included
  *   - else, first paid order of that friend -> the referrer gets Premium days
  */
-import { notify } from './notify';
+import { notify } from '../notify';
 import { customAlphabet } from 'nanoid';
-import { earnCoins } from './coins';
+import { earnCoins } from '../gems/coins';
 import { growthConfig } from './growthConfig';
 import { notifyAdmin } from './telegram';
 import { fraudFlags } from './fraud';

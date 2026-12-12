@@ -8,7 +8,7 @@
  */
 import { randomInt } from 'node:crypto';
 import { COIN, CoinError, earnCoins, lockPurse, spend } from './coins';
-import { vnDay } from './days';
+import { vnDay } from '../days';
 
 export type Drop = { item_code: string; weight: number; guaranteed: boolean };
 export type Rand = (n: number) => number;

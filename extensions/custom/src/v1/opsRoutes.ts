@@ -9,9 +9,9 @@
  *   POST /support         { email, name?, topic?, message, website (honeypot) }
  */
 import { createHash } from 'node:crypto';
-import { notifyAdmin } from '../lib/telegram';
+import { notifyAdmin } from '../lib/growth/telegram';
 import { clientIp, isLimited } from '../lib/rateLimit';
-import { verifyTurnstile } from '../lib/turnstile';
+import { verifyTurnstile } from '../lib/growth/turnstile';
 import { BUILD_INFO } from '../generated/buildInfo';
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
