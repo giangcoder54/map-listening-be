@@ -1,6 +1,7 @@
-// The word bank (lex_*, word_meanings) made on local -> SQL files to run on the server AFTER migrate.sh.
+// The word bank (lex_*, word_meanings) and the test questions' learn_items, made on local -> SQL files to run on the
+// server AFTER migrate.sh and content-sync.sql.
 //
-//   node database/tools/lexicon_sync.mjs                 writes database/deploy/content-lexicon.sql
+//   node database/tools/lexicon_sync.mjs                 writes database/deploy/content-lexicon.sql and content-learn-tests.sql
 //   node database/tools/lexicon_sync.mjs --meanings      also writes database/deploy/content-word-meanings.sql (148k rows, ~25 MB)
 //
 // Why not content_sync.mjs: it matches rows by primary key (a UUID each machine makes for itself). Here every row is
@@ -15,6 +16,9 @@
 //   lex_notes               (occurrence, lang)
 //   word_meanings           (word, lang, ord)
 // Rows are inserted or updated; nothing is deleted. A row the server's admin has marked reviewed is left alone.
+// content-learn-tests.sql: the learn_items of test questions (made by the admin, not by learn_index_sync()) and their
+// passages, matched by (source, source_id, source_key) and (video, start_ms, end_ms). Only NEW rows go up; calibration
+// (b, uses, correct) and the state an admin set on the server are never touched.
 // Learner tables (user_lex, lex_known, lex_suggestions, user_words) are never read.
 // Each file is one transaction and ends with checks that raise (and so roll everything back) when a row did not land.
 import { execFileSync } from 'node:child_process'
@@ -141,6 +145,27 @@ function meanings() {
 	return sql
 }
 
+function learnTests() {
+	const items = json(`select p.source_video_id, p.start_ms, p.end_ms, p.level as p_level, p.accent, p.wpm, p.topic, p.pool,
+		i.source, i.source_id, i.source_key, i.family, i.skill_id, i.format, i.level, i.b, i.state, i.active, i.reviewed, i.answer_hash
+		from learn_items i join learn_passages p on p.id = i.passage_id where i.source = 'test_question' order by 1, 2, 3, i.source_id`)
+	let sql = `-- learn_items of test questions from local (${new Date().toISOString().slice(0, 10)}): ${items.length} rows, new rows only. One transaction, safe to run again.\nBEGIN;\n`
+	sql += temp('_li', 'source_video_id uuid, start_ms int, end_ms int, p_level smallint, accent text, wpm smallint, topic text, pool text, source text, source_id uuid, source_key text, family text, skill_id uuid, format text, level smallint, b real, state text, active boolean, reviewed boolean, answer_hash text')
+	sql += insertChunks('_li', items)
+	sql += `INSERT INTO learn_passages (source_video_id, start_ms, end_ms, level, accent, wpm, topic, pool)
+	SELECT DISTINCT ON (source_video_id, start_ms, end_ms) source_video_id, start_ms, end_ms, p_level, accent, wpm, topic, pool FROM _li
+	ORDER BY source_video_id, start_ms, end_ms
+	ON CONFLICT (source_video_id, start_ms, end_ms) DO NOTHING;
+INSERT INTO learn_items (passage_id, source, source_id, source_key, family, skill_id, format, level, b, state, active, reviewed, answer_hash)
+	SELECT p.id, l.source, l.source_id, l.source_key, l.family, l.skill_id, l.format, l.level, l.b, l.state, l.active, l.reviewed, l.answer_hash
+	FROM _li l JOIN learn_passages p ON p.source_video_id = l.source_video_id AND p.start_ms = l.start_ms AND p.end_ms = l.end_ms
+	ON CONFLICT (source, source_id, source_key) DO NOTHING;
+`
+	sql += expect('test items not on the server (is the question there? run content-sync.sql first)', `SELECT count(*) FROM _li l LEFT JOIN learn_items i ON i.source = l.source AND i.source_id = l.source_id AND i.source_key = l.source_key WHERE i.id IS NULL`)
+	return sql + 'COMMIT;\n'
+}
+
 const out = join(root, 'deploy')
 const a = lexicon(); writeFileSync(join(out, 'content-lexicon.sql'), a); console.log(`content-lexicon.sql  ${(a.length / 1e6).toFixed(1)} MB`)
+const c = learnTests(); writeFileSync(join(out, 'content-learn-tests.sql'), c); console.log(`content-learn-tests.sql  ${(c.length / 1e6).toFixed(1)} MB`)
 if (process.argv.includes('--meanings')) { const b = meanings(); writeFileSync(join(out, 'content-word-meanings.sql'), b); console.log(`content-word-meanings.sql  ${(b.length / 1e6).toFixed(1)} MB`) }

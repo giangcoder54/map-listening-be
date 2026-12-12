@@ -15,11 +15,14 @@ git log --oneline $(git tag -l 'prod-*' | sort | tail -1)..HEAD
 1. Commit and push both repos. Locally: `bash database/deploy/migrate.sh --dry-run` lists the migrations the deploy will run.
 2. Server: dump the database first, copy it to `D:\backup-server\<date>\db.dump` on the dev machine.
    `docker exec map-listening-db pg_dump -U postgres -Fc map-listening > ~/backup-$(date +%F).dump`
-3. Backend (`~/root/guidelingo/map-listening-be`):
-   `git pull && bash database/deploy/migrate.sh && cd extensions/custom && npm ci && npm run build && docker restart map-listening-api`
-   (migrate.sh runs only what `schema_migrations` does not have, in the order of `migration-order.txt`, and stops at the first error.)
-4. Content made locally (Extensive / Intensive lessons...): `node database/tools/content_sync.mjs --base <last server dump> --server <fresh dump>`,
-   then run `database/deploy/content-sync.sql` on the server. Skip when no content changed.
+3. Backend (`~/root/guidelingo/map-listening-be`): `git pull`, then the schema as ONE transaction (all or nothing):
+   `bash database/deploy/migrate.sh --bundle` (`--bundle --dry-run` only writes `release-<date>.sql`; plain `migrate.sh` runs file by file).
+   Then `cd extensions/custom && npm ci && npm run build && docker restart map-listening-api`.
+4. Content made locally, run in this order (each file is one transaction and safe to run twice; the big ones are generated, not committed, copy them to the server):
+   a. `node database/tools/content_sync.mjs --base <dump of what the server has> [--server <fresh dump>]` -> `database/deploy/content-sync.sql` (lessons, clips, videos, test questions). Ids are carried as they are.
+   b. `node database/tools/lexicon_sync.mjs [--meanings]` -> `content-lexicon.sql` (word bank), `content-learn-tests.sql` (items of test questions), `content-word-meanings.sql` (148k rows). Matched by natural key, never by id. Needs a. first.
+   c. On the server: `psql ... < content-sync.sql`, then `content-lexicon.sql`, `content-learn-tests.sql`, `content-word-meanings.sql`, then `SELECT learn_index_sync();` (the API hook also runs it on a schedule).
+   Rehearse the whole chain on a restored dump first (2026-12-12: 12-03 dump + 12-04 content + this chain: every content count matched local).
 5. Web (`~/root/guidelingo/map-listening`):
    `git checkout Dockerfile && git pull && GIT_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build`
 6. Check https://guidelingo.com/version.json: both commits are the ones pushed, `migrations.pending` is empty,

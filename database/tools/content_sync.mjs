@@ -28,6 +28,8 @@ const TABLES = [
 	'il_lessons', 'il_sentences', 'il_translations', 'il_vocab',
 	'phrases', 'phrases_translations', 'phrase_clips', 'practice_videos',
 	'review_quotes', 'review_quote_translations', 'dyk_cards', 'dyk_translations',
+	// Level system content (2026-12-12): questions of the listening / weekly test, clip questions, clips hidden from the bank
+	'listening_clip_questions', 'practice_hidden_clips', 'test_questions', 'test_question_translations',
 ]
 // Counted from what learners do: the server keeps its own
 // Lines and their translations: each database stamps its own times when the migrations make them

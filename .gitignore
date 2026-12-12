@@ -64,3 +64,4 @@ database/backups/
 database/deploy/release-*.sql
 database/deploy/content-lexicon.sql
 database/deploy/content-word-meanings.sql
+database/deploy/content-learn-tests.sql
