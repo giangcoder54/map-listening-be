@@ -15,7 +15,7 @@
 import { wordKey } from '../lib/dict';
 import { dueReviews } from '../lib/reviewDue';
 import { UUID_RE } from '../lib/lessons';
-import { cleanIpa, meaningFor, meaningsOf } from '../lib/meanings';
+import { cleanIpa, englishGlosses, meaningFor, meaningsOf, VIETNAMESE } from '../lib/meanings';
 
 const SOURCES = ['extensive', 'intensive', 'dict'];
 const KNOWN_DAYS = 21;
@@ -90,7 +90,11 @@ export function registerWordsRoutes(router: any, context: any) {
 		// The meaning is shown in the learner's language now, not the one it was saved in (the saved text is the last fallback)
 		const l = String(req.query?.lang || 'vi').slice(0, 2).toLowerCase();
 		const meanings = await meaningsOf(database, rows.map((r: any) => r.word), l);
-		const items = rows.map((r: any) => ({ ...item(r), meaning: meanings.get(r.word) || r.meaning }));
+		// Another language never falls back to a Vietnamese line: phrases have their English gloss in the lexicon
+		const vi = l === 'vi';
+		const glosses = vi ? new Map<string, string>() : await englishGlosses(database, rows.filter((r: any) => !meanings.has(r.word)).map((r: any) => r.word));
+		const saved = (text: string | null) => (vi || !text || !VIETNAMESE.test(text) ? text : null);
+		const items = rows.map((r: any) => ({ ...item(r), meaning: meanings.get(r.word) || glosses.get(r.word) || saved(r.meaning) }));
 		return res.json({ success: true, data: { items, total, page, limit, counts: c } });
 	}));
 

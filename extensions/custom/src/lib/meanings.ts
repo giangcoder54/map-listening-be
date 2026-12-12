@@ -84,3 +84,18 @@ export async function meaningPool(database: Db, lang: string, pos: string | null
 
 /** An IPA line as a learner can read it: without the marks for "non-syllabic" / "syllabic" (/ˈlaɪ̯f/ -> /ˈlaɪf/), which fonts draw as a stray blob */
 export const cleanIpa = (ipa: unknown): string | null => (ipa ? String(ipa).replace(/[\u032F\u0329]/g, '') : null);
+
+/** Letters only Vietnamese uses: a saved meaning with them is not shown to a learner of another language */
+export const VIETNAMESE = /[ăđơưạ-ỹ]/i;
+
+/** The first English gloss of each word or phrase the lexicon holds */
+export async function englishGlosses(database: Db, words: string[]): Promise<Map<string, string>> {
+	const out = new Map<string, string>();
+	if (!words.length) return out;
+	const rows: any[] = await database('lex_entries as e').join('lex_senses as s', 's.entry_id', 'e.id').whereIn('e.norm', words.map((w) => w.toLowerCase()))
+		.whereNotNull('s.gloss_en').orderBy('s.ord').select('e.norm', 's.gloss_en');
+	const byNorm = new Map<string, string>();
+	for (const r of rows) if (!byNorm.has(r.norm)) byNorm.set(r.norm, r.gloss_en);
+	for (const w of words) { const g = byNorm.get(w.toLowerCase()); if (g) out.set(w, g); }
+	return out;
+}
