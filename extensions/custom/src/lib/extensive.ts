@@ -39,8 +39,21 @@ export function linesIn(transcript: unknown, from: number, to: number): Cue[] {
 export const isGood = (ratio: number, rating: SelfRating | null) => ratio >= EL.goodRatio && rating !== 'little';
 export const isBad = (ratio: number, rating: SelfRating | null) => ratio < EL.badRatio || rating === 'little';
 
-/** The learner's Level row, created from the placement test (or the default) the first time */
+/** The one Level of a learner: from the listening test, moved by the weekly test (learner_profile). null: not tested */
+export async function testedLevelOf(database: any, userId: string): Promise<number | null> {
+	const p = await database('learner_profile').where('user_id', userId).first('level');
+	return Number(p?.level) || null;
+}
+
+/** The Level Extensive goes by: the tested one; before the test, its own row in el_levels */
 export async function levelRowOf(database: any, userId: string) {
+	const [row, tested] = await Promise.all([ownRowOf(database, userId), testedLevelOf(database, userId)]);
+	// One scale everywhere, 1–9
+	return tested ? { ...row, level: tested, source: 'test' } : { ...row, level: Math.min(9, row.level) };
+}
+
+/** Extensive's own row, created from the placement test (or the default) the first time */
+async function ownRowOf(database: any, userId: string) {
 	let row = await database('el_levels').where('user_id', userId).first();
 	if (row) return row;
 	const placed = await database('placement_results').select('level').where('user_id', userId).orderBy('date_created', 'desc').first().catch(() => null);
@@ -53,7 +66,7 @@ export async function levelRowOf(database: any, userId: string) {
 /** -1, 0 or +1 for the learner's Level after `attemptId` (already finished) */
 export async function moveAfter(trx: any, userId: string, level: number, attempt: { id: string; level: number; ratio: number; rating: SelfRating | null }) {
 	if (attempt.level <= level && isBad(attempt.ratio, attempt.rating)) return level > 1 ? -1 : 0;
-	if (attempt.level < level || level >= 10) return 0;
+	if (attempt.level < level || level >= 9) return 0;
 	const recent = await trx('el_attempts')
 		.select('right_count', 'total', 'self_rating', 'level')
 		.where('user_id', userId).where('kind', 'first').whereNotNull('finished_at').where('level', '>=', level)

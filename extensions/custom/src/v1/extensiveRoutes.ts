@@ -20,7 +20,7 @@
  */
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { linesOf, subsOfLines } from '../lib/lines';
-import { BASE_LANG, EL, RESUME_DAYS, SELF_RATINGS, isGood, langOf, levelRowOf, moveAfter, thumbOf, type SelfRating } from '../lib/extensive';
+import { BASE_LANG, EL, RESUME_DAYS, SELF_RATINGS, isGood, langOf, levelRowOf, moveAfter, testedLevelOf, thumbOf, type SelfRating } from '../lib/extensive';
 import { UUID_RE } from '../lib/lessons';
 import { wordKey } from '../lib/dict';
 import { cleanIpa } from '../lib/meanings';
@@ -29,7 +29,7 @@ import { COIN, CoinError, earnCoins, unlockContent, walletOf } from '../lib/gems
 import { isStaff } from '../lib/staff';
 import { MAX_FREEZES, recordPractice, vnDay } from '../lib/gems/xp';
 import { addStudySeconds } from '../lib/studyTime';
-import { interestOf, rankAll, topicsParam } from '../lib/recommend';
+import { interestOf, rankAll, topicsParam, nearestLevelFirst } from '../lib/recommend';
 import { elGoes, sharedCards } from '../lib/lessonCards';
 import { applyEvidence } from '../lib/evidence';
 import { recordAnswers } from '../lib/level/ability';
@@ -63,7 +63,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 	const pick = (tr: Map<string, string> | null, key: string, base: string | null) => (tr ? tr.get(key) ?? null : base);
 
 	const CARD_SQL = `
-		SELECT l.id, l.short_id, COALESCE(tt.text, l.title) AS title, l.level, l.topic, COALESCE(tn.name, t.name) AS topic_name, l.is_premium, l.start_ms, l.end_ms,
+		SELECT l.id, l.short_id, COALESCE(tt.text, l.title) AS title, LEAST(l.level, 9) AS level, l.topic, COALESCE(tn.name, t.name) AS topic_name, l.is_premium, l.start_ms, l.end_ms,
 			sv.youtube_video_id, sv.thumbnail_url, sv.channel_name,
 			(SELECT count(*)::int FROM el_segments s WHERE s.lesson_id = l.id) AS parts,
 			l.plays, l.starts
@@ -147,7 +147,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const params: any[] = [];
 		let where = '';
 		const level = Number(req.query?.level) || 0;
-		if (level >= 1 && level <= 10) { where += ' AND l.level = ?'; params.push(level); }
+		if (level >= 1 && level <= 9) { where += ' AND LEAST(l.level, 9) = ?'; params.push(level); }
 		if (req.query?.topic) { where += ' AND l.topic = ?'; params.push(String(req.query.topic)); }
 		const words = searchWords(req.query?.q);
 		if (words.length) { where += ' AND l.id = ANY(?::uuid[])'; params.push(await searchLessonIds(database, 'el', reqLang(req), words)); }
@@ -176,14 +176,14 @@ export function registerExtensiveRoutes(router: any, context: any) {
 				userId ? elGoes(database, userId) : null,
 			]);
 			const found = words.length ? new Set(params[params.length - 1] as string[]) : null;
-			const rows = cards.filter((r: any) => (!(level >= 1 && level <= 10) || r.level === level) && (!req.query?.topic || r.topic === String(req.query.topic)) && (!found || found.has(r.id)))
+			const rows = cards.filter((r: any) => (!(level >= 1 && level <= 9) || r.level === level) && (!req.query?.topic || r.topic === String(req.query.topic)) && (!found || found.has(r.id)))
 				.map((r: any) => ({ ...r, ...goes?.get(r.id) }))
 				.filter((r: any) => (!(userId && status === 'todo') || (!r.done && r.open_part == null)) && (!(userId && status === 'done') || r.done)
 					&& (!(userId && status === 'doing') || (!r.done && r.open_part != null)) && (req.query?.premium !== 'free' || r.is_premium === false));
-			// Below my Level is easy listening (fine); above it is harder (fits less)
+			// My Level first, then the nearest one; topics and chance only order lessons of the same Level
 			const fit = (r: any) => { const d = Number(r.level) - myLevel; return Math.max(0.05, d < 0 ? 1 + 0.25 * d : 1 - 0.4 * d); };
-			const ranked = rankAll(rows.map((r: any) => ({ ...card(r, acc), starts: r.starts })), interest, fit, `${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`, page * limit);
-			const items = ranked.slice((page - 1) * limit, page * limit).map(({ starts, ...c }: any) => c);
+			const ranked = rankAll(rows.map((r: any) => ({ ...card(r, acc), starts: r.starts })), interest, fit, `${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`);
+			const items = nearestLevelFirst(ranked, myLevel).slice((page - 1) * limit, page * limit).map(({ starts, ...c }: any) => c);
 			return res.json({ success: true, data: { items, total: rows.length, page, limit } });
 		}
 		const { rows } = await database.raw(`SELECT *, count(*) OVER()::int AS full_count FROM (${cardSql(userId, reqLang(req))}${where}) x
@@ -233,7 +233,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		});
 		const final = questions.find((x: any) => !x.segment_id);
 		return res.json({ success: true, data: {
-			id: l.id, short_id: l.short_id, title: pickOr(tr, 'title', l.title), level: l.level, topic: l.topic, intro: pickOr(tr, 'intro', l.intro), listen_for: pickOr(tr, 'listen_for', l.listen_for),
+			id: l.id, short_id: l.short_id, title: pickOr(tr, 'title', l.title), level: Math.min(9, l.level), topic: l.topic, intro: pickOr(tr, 'intro', l.intro), listen_for: pickOr(tr, 'listen_for', l.listen_for),
 			channel: l.channel_name, video_title: l.video_title, video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms,
 			is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,
 			preview_questions: !!l.preview_questions,
@@ -353,14 +353,17 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			return res.json({ success: true, data: { right, total, self_rating: rating, move: 0, level_before: null, level_after: null, xp: 0, week_s: w.s, next: [], redo: true, missed } });
 		}
 		const result = await database.transaction(async (trx: any) => {
-			if (a.finished_at) return { move: a.move || 0, before: null, after: null, again: true };
+			if (a.finished_at) return { move: a.move || 0, before: null, after: null, again: true, tested: false };
 			// Claim it: a second request sent at the same time waits here, finds it finished and moves nothing
 			const claimed = await trx('el_attempts').where('id', a.id).whereNull('finished_at').update({ right_count: right, total, self_rating: rating, listened_s: listened, finished_at: trx.fn.now() });
-			if (!claimed) return { move: 0, before: null, after: null, again: true };
+			if (!claimed) return { move: 0, before: null, after: null, again: true, tested: false };
 			await levelRowOf(trx, userId);
 			const row = await trx('el_levels').where('user_id', userId).forUpdate().first();
-			const move = await moveAfter(trx, userId, row.level, { id: a.id, level: a.level, ratio: total ? right / total : 0, rating });
-			const after = Math.min(10, Math.max(1, row.level + move));
+			// A tested learner has one Level, moved by the weekly test only; a lesson moves Extensive's own one before the test
+			const tested = await testedLevelOf(trx, userId);
+			const move = tested ? 0 : await moveAfter(trx, userId, row.level, { id: a.id, level: a.level, ratio: total ? right / total : 0, rating });
+			const before = tested ?? row.level;
+			const after = Math.min(9, Math.max(1, before + move));
 			await trx('el_attempts').where('id', a.id).update({ move });
 			// Each question answered is one place of "understanding": right or wrong (MEANING), at the lesson's level on the 1-9 scale
 			const places = Object.values(answers).map((x: any) => ({ group: 'MEANING', family: 'M1' as string | null, value: (x?.right ? 1 : 0) as 0 | 1, itemLevel: Math.min(9, lesson.level || 1), wpm: null, accent: 'us' }));
@@ -369,7 +372,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 				const history = [...(row.history || []), { at: new Date().toISOString(), from: row.level, to: after, attempt: a.id }].slice(-50);
 				await trx('el_levels').where('user_id', userId).update({ level: after, source: 'moved', history: JSON.stringify(history), date_updated: trx.fn.now() });
 			}
-			return { move, before: row.level, after, again: false };
+			return { move, before, after, again: false, tested: !!tested };
 		});
 
 		let xp = 0;
@@ -408,10 +411,10 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		// with /after as the series
 		const level = result.after ?? a.level;
 		const { rows } = await database.raw(`SELECT * FROM (${cardSql(userId, reqLang(req))} AND l.id <> ? AND l.source_video_id <> (SELECT source_video_id FROM el_lessons WHERE id = ?) AND l.level BETWEEN ? AND ?) x
-			ORDER BY x.done, (x.topic IS NOT DISTINCT FROM ?) DESC, abs(x.level - ?), random() LIMIT 3`, [a.lesson_id, a.lesson_id, level - 1, level + 1, lesson.topic, level]);
+			ORDER BY x.done, abs(x.level - ?), (x.topic IS NOT DISTINCT FROM ?) DESC, random() LIMIT 3`, [a.lesson_id, a.lesson_id, level - 1, level + 1, level, lesson.topic]);
 		const acc = await accessOf(database, userId, 'el', logger, rows.map((r: any) => r.id));
 		const week = await weekSeconds(userId);
-		return res.json({ success: true, data: { right, total, self_rating: rating, move: result.move, level_before: result.before, level_after: result.after, xp, gems, skills, week_s: week.s, next: rows.map((r: any) => card(r, acc)), missed } });
+		return res.json({ success: true, data: { right, total, self_rating: rating, move: result.tested ? null : result.move, level_before: result.before, level_after: result.after, xp, gems, skills, week_s: week.s, next: rows.map((r: any) => card(r, acc)), missed } });
 	}));
 
 	router.post('/extensive/lessons/:key/unlock', wrap('unlock', async (req, res) => {

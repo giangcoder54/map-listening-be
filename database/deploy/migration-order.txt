@@ -63,3 +63,5 @@
 2027-02-25_session_day.sql
 2027-02-26_reach.sql
 2027-02-27_word_clips.sql
+2027-02-28_answer_log.sql
+2027-02-28_bank_levels.sql

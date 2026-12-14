@@ -1,7 +1,8 @@
 /**
  * The weekly test (web repo docs/system-design.md 6): its own form per learner drawn from the test items
  * (learn_items.state 'test', plus 2 'trial' ones that do not score), graded here, one pass = one level up.
- * There are no authored test items yet, so until there are, the test never opens.
+ * A level whose questions run out does not open (testInfo no_questions); a question comes back to a learner after
+ * test_reuse_days. A paper left open past its time is handed in by the server (closeExpired).
  *
  * Also here: the bought attempt for a missed test, the free "skip a level" test and moving down a level in the
  * first 4 weeks (system-design.md 3.7), and the ranking after a window closes.
@@ -44,14 +45,37 @@ const topOf = (level: number) => Math.min(9, level + 2);
 export const stockOf = async (db: Db, level: number) => Number((await db('learn_items as i').where({ 'i.active': true, 'i.state': 'test' })
 	.whereIn('i.family', db('level_skills').where('level', level).select('family')).whereBetween('i.level', [level, topOf(level)]).whereRaw(PLAYABLE).count('* as n').first())?.n) || 0;
 
-/** The level has its test (enough questions) and assemble() can still fill one with questions this learner never met */
+/** Questions (alias i) this learner has not met in the last test_reuse_days: older ones are forgotten and can come back */
+const notMetLately = (db: Db, userId: string, days: number) => (q: any) => q.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id')
+	.where('s.user_id', userId).where('s.seen_at', '>', new Date(Date.now() - days * 86_400_000)));
+
+/** The level has its test (enough questions) and assemble() can still fill one with questions this learner has not met lately */
 async function canSit(db: Db, userId: string, level: number) {
 	if ((await stockOf(db, level)) < sizeOf(level)) return false;
+	const { test_reuse_days } = await loadLevelRules(db);
 	const families = [...(await familiesOfLevel(db, level)), ...(level > 1 ? await familiesOfLevel(db, level - 1) : [])];
 	const unseen = await db('learn_items as i').where({ 'i.active': true, 'i.state': 'test' }).whereIn('i.family', families).where('i.level', '<=', topOf(level)).whereRaw(PLAYABLE)
-		.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id').where('s.user_id', userId))
+		.modify(notMetLately(db, userId, test_reuse_days))
 		.count('* as n').first();
 	return Number(unseen?.n) >= sizeOf(level);
+}
+
+/**
+ * A test whose time ran out without being handed in (page closed) is handed in with what was saved (submitTest auto).
+ * Run for one learner before reading their test, and for everyone each hour so the ranking has them.
+ * Never throws: one paper that cannot be graded must not stop the learner's pages; it is tried again next time.
+ */
+export async function closeExpired(db: Db, userId?: string, onError: (e: unknown) => void = (e) => console.error(`[level] closing a test failed: ${String(e)}`)) {
+	let closed = 0;
+	try {
+		const open = await db('test_attempts').whereNull('submitted_at').modify((q: any) => { if (userId) q.where('user_id', userId); }).select('id', 'user_id', 'level', 'started_at');
+		for (const a of open) {
+			if (!timeUp(a)) continue;
+			try { await submitTest(db, a.user_id, a.id, 'vi-VN', { auto: true }); closed++; }
+			catch (e) { onError(e); }
+		}
+	} catch (e) { onError(e); }
+	return closed;
 }
 
 /** Where this week's test stands for the learner */
@@ -77,6 +101,7 @@ async function retakeOpen(db: Db, a: { user_id: string; window_id: unknown; pass
 }
 
 export async function testInfo(db: Db, userId: string) {
+	await closeExpired(db, userId);
 	const profile = await db('learner_profile').where('user_id', userId).first('level', 'bar');
 	if (!profile?.level) throw new LevelError(409, 'NEEDS_ENTRY_TEST');
 	const s = await testState(db, userId, profile.level);
@@ -102,12 +127,13 @@ type TestItem = { id: string; trial?: boolean; anchor?: boolean };
 const ANCHORS = 5;
 
 /**
- * 75% on the level's skills (evenly), 25% on the level below, never an item this learner met in a test,
+ * 75% on the level's skills (evenly), 25% on the level below, no item this learner met in the last test_reuse_days,
  * never a passage more than 2 levels above the learner.
  * With `week` (Saturday's test) 5 of them are the week's anchors: the same order for everyone, one skill after another.
  */
 async function assemble(db: Db, userId: string, level: number, week?: string): Promise<TestItem[]> {
 	const size = sizeOf(level);
+	const notMet = notMetLately(db, userId, (await loadLevelRules(db)).test_reuse_days);
 	const families = await familiesOfLevel(db, level);
 	const lower = level > 1 ? (await familiesOfLevel(db, level - 1)).filter((f) => !families.includes(f)) : [];
 	const taken: string[] = [];
@@ -116,7 +142,7 @@ async function assemble(db: Db, userId: string, level: number, week?: string): P
 		const rows = await db('learn_items as i').where({ 'i.active': true, 'i.state': state }).whereIn('i.family', fams).whereRaw(PLAYABLE)
 			.whereNotIn('i.id', taken)
 			.where('i.level', '<=', topOf(level))
-			.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id').where('s.user_id', userId))
+			.modify(notMet)
 			.orderByRaw('abs(i.level - ?), random()', [Math.min(9, level + 1)]).limit(n).select('i.id');
 		const ids = rows.map((r: any) => r.id as string);
 		taken.push(...ids);
@@ -129,7 +155,7 @@ async function assemble(db: Db, userId: string, level: number, week?: string): P
 	if (week && families.length) {
 		const rows = await db('learn_items as i').where({ 'i.active': true, 'i.state': 'test' }).whereIn('i.family', families).whereRaw(PLAYABLE)
 			.whereBetween('i.level', [level, topOf(level)])
-			.whereNotExists(db('learn_item_seen as s').whereRaw('s.item_id = i.id').where('s.user_id', userId))
+			.modify(notMet)
 			.orderByRaw('md5(?::text || i.id::text)', [`${week}:${level}`]).select('i.id', 'i.family');
 		for (let i = 0; anchors.size < ANCHORS && i < ANCHORS * families.length; i++) {
 			const family = families[i % families.length]!;
@@ -154,6 +180,7 @@ async function assemble(db: Db, userId: string, level: number, week?: string): P
 }
 
 const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
+const timeUp = (a: any) => Date.now() - new Date(a.started_at).getTime() > (minutesOf(a.level) * 60 + GRACE_S) * 1000;
 const secondsLeft = (a: any) => Math.max(0, minutesOf(a.level) * 60 - Math.floor((Date.now() - new Date(a.started_at).getTime()) / 1000));
 
 /** The attempt as the page plays it: no answer, no explanation */
@@ -172,6 +199,7 @@ async function attemptOut(db: Db, a: any, lang: string) {
 const oneAtATime = (trx: Db, userId: string) => trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`test:${userId}`]);
 
 export async function startTest(db: Db, userId: string, lang: string) {
+	await closeExpired(db, userId);
 	const a = await db.transaction(async (trx: Db) => {
 		await oneAtATime(trx, userId);
 		const profile = await trx('learner_profile').where('user_id', userId).first('level');
@@ -188,6 +216,7 @@ export async function startTest(db: Db, userId: string, lang: string) {
 
 /** A bought attempt, Monday to Wednesday, for last week's test missed or not passed. One a week. */
 export async function buyTest(db: Db, userId: string, lang: string) {
+	await closeExpired(db, userId);
 	const a = await db.transaction(async (trx: Db) => {
 		await oneAtATime(trx, userId);
 		const profile = await trx('learner_profile').where('user_id', userId).first('level');
@@ -267,6 +296,7 @@ export async function placementOffer(db: Db, userId: string, level: number): Pro
 
 /** The free test to jump a level, any day */
 export async function skipTest(db: Db, userId: string, lang: string) {
+	await closeExpired(db, userId);
 	const a = await db.transaction(async (trx: Db) => {
 		await oneAtATime(trx, userId);
 		const profile = await trx('learner_profile').where('user_id', userId).first('level');
@@ -299,7 +329,7 @@ export async function moveDown(db: Db, userId: string) {
 	return { level };
 }
 
-/** "Top x%" of a level, once the window is closed and enough people sat it. Safe to run again. */
+/** "Top x%" of a level, once the window is closed and enough people sat it (papers handed in by the learner). Safe to run again. */
 export async function rankWindows(db: Db, atLeast = 50) {
 	const res = await db.raw(`
 		WITH r AS (
@@ -307,7 +337,7 @@ export async function rankWindows(db: Db, atLeast = 50) {
 				/ count(*) OVER (PARTITION BY a.window_id, a.level)))::int AS p,
 				count(*) OVER (PARTITION BY a.window_id, a.level) AS n
 			FROM test_attempts a JOIN test_windows w ON w.id = a.window_id
-			WHERE a.kind = 'weekly' AND a.submitted_at IS NOT NULL AND w.closes_at < now()
+			WHERE a.kind = 'weekly' AND a.submitted_at IS NOT NULL AND NOT a.auto_closed AND w.closes_at < now()
 		)
 		UPDATE test_attempts t SET rank_percent = r.p FROM r WHERE t.id = r.id AND r.n >= ? AND t.rank_percent IS NULL`, [atLeast]);
 	return res.rowCount ?? 0;
@@ -322,22 +352,31 @@ async function ownAttempt(db: Db, userId: string, id: string) {
 /** One pick. No going back: the first pick of a question stays. */
 export async function saveTestAnswer(db: Db, userId: string, id: string, body: { question_id?: unknown; option_id?: unknown; listens?: unknown }) {
 	const itemId = String(body.question_id || '');
-	await db.transaction(async (trx: Db) => {
+	// the server's clock: the page sets its own by it after every answer
+	return db.transaction(async (trx: Db) => {
 		const a = await ownAttempt(trx, userId, id);
 		if (a.submitted_at) throw new LevelError(409, 'SUBMITTED');
-		if (Date.now() - new Date(a.started_at).getTime() > (minutesOf(a.level) * 60 + GRACE_S) * 1000) throw new LevelError(409, 'TIME_UP');
+		if (timeUp(a)) throw new LevelError(409, 'TIME_UP');
 		if (!(parse(a.items) as TestItem[]).some((i) => i.id === itemId)) throw new LevelError(404, 'NOT_IN_TEST');
 		const answers = parse(a.answers);
-		if (answers[itemId]) return;
-		answers[itemId] = { option: String(body.option_id || '').slice(0, 20), listens: Math.max(0, Math.min(5, Math.round(Number(body.listens) || 0))) };
-		await trx('test_attempts').where('id', id).update({ answers: JSON.stringify(answers) });
+		if (!answers[itemId]) {
+			answers[itemId] = { option: String(body.option_id || '').slice(0, 20), listens: Math.max(0, Math.min(5, Math.round(Number(body.listens) || 0))) };
+			await trx('test_attempts').where('id', id).update({ answers: JSON.stringify(answers) });
+		}
+		return { seconds_left: secondsLeft(a) };
 	});
 }
 
 type Stored = { passed: boolean; level: number; new_level: number; pct: number; gems: number; skills: { family: string; pct: number }[]; next_focus: string | null };
 
-/** Grade and close. Safe to call again. */
-export async function submitTest(db: Db, userId: string, id: string, lang: string) {
+/**
+ * Grade and close. Safe to call again.
+ * auto: handed in by the server after the time ran out with the page closed (closeExpired). No finishing reward,
+ * not ranked. Either way a question left without an answer is wrong in the score, but it does not move the learner's
+ * skills (nothing was heard); the one on screen when time ran out counts as met, the ones after it were never shown
+ * and go back to the bank.
+ */
+export async function submitTest(db: Db, userId: string, id: string, lang: string, opts: { auto?: boolean } = {}) {
 	const levelUp = await db.transaction(async (trx: Db) => {
 		await oneAtATime(trx, userId);
 		const a = await ownAttempt(trx, userId, id);
@@ -352,12 +391,15 @@ export async function submitTest(db: Db, userId: string, id: string, lang: strin
 		let right = 0;
 		let total = 0;
 		const record = [];
+		let onScreen = true;
 		for (const item of items) {
 			const q = questions.get(item.id);
 			const row = by.get(item.id);
 			if (!q || !row) continue; // gone since the test was drawn: not counted either way
 			const ok = answers[item.id]?.option === q.answer_id;
-			record.push({ item: { source: row.source, sourceId: row.source_id, key: row.source_key }, right: ok });
+			const place = { source: row.source, sourceId: row.source_id, key: row.source_key };
+			if (answers[item.id]) record.push({ item: place, right: ok });
+			else if (onScreen) { record.push({ item: place, right: false, assisted: true }); onScreen = false; }
 			if (item.trial) continue;
 			const t = tally.get(row.family) ?? { right: 0, total: 0 };
 			t.total++;
@@ -380,11 +422,11 @@ export async function submitTest(db: Db, userId: string, id: string, lang: strin
 			await updateBar(trx, userId, rules);
 		}
 		let gems = 0;
-		if (a.kind === 'weekly') gems += (await earnCoins(trx, userId, { reason: 'skill_test', amount: rules.gems_test, dedupe: `level:test:${a.id}` })).added;
+		if (a.kind === 'weekly' && !opts.auto) gems += (await earnCoins(trx, userId, { reason: 'skill_test', amount: rules.gems_test, dedupe: `level:test:${a.id}` })).added;
 		if (up) gems += (await earnCoins(trx, userId, { reason: 'skill_test', amount: rules.gems_level_up, dedupe: `level:up:${a.level + 1}` })).added;
 		const weakest = [...skills].sort((x, y) => x.pct - y.pct)[0];
 		const result: Stored = { passed, level: a.level, new_level: up ? a.level + 1 : a.level, pct, gems, skills, next_focus: passed ? null : weakest?.family ?? null };
-		await trx('test_attempts').where('id', a.id).update({ result: JSON.stringify(result), percent: pct, passed, submitted_at: trx.fn.now() });
+		await trx('test_attempts').where('id', a.id).update({ result: JSON.stringify(result), percent: pct, passed, submitted_at: trx.fn.now(), auto_closed: !!opts.auto });
 		// any test handed in opens the week's lessons again
 		await trx('plan_weeks').where({ user_id: userId, week_start: weekStartOf() }).update({ locked: false, unlocked_at: trx.fn.now() });
 		return up;

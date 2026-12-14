@@ -21,6 +21,7 @@ import { dueWords, keepWord, meaningChoices, pickWords, WORD_REVIEW } from '../s
 import { namedMoves, LevelError } from '../src/lib/level/levelQuestions';
 import { PLAYABLE } from '../src/lib/level/playable';
 import { reviewItem, reviewList } from '../src/lib/level/itemReview';
+import { processAnswerLog } from '../src/lib/level/itemStats';
 
 const PLAYABLE_SQL = PLAYABLE;
 
@@ -476,10 +477,13 @@ test('fit: a skill the learner is strong at gets harder questions than one they 
 	assert.ok(plan.session.stages.every((s: any) => !s.p), 'fit_on = 0: the old way, no aim kept');
 }));
 
-test('a first answer moves the question\'s own difficulty by the shrinking step', () => rolledBack(async (trx) => {
+test('a first answer moves the question\'s own difficulty by the shrinking step, in the night job', () => rolledBack(async (trx) => {
 	const user = await learner(trx, 4);
 	const item = await trx('learn_items').where({ source: 'el_question', active: true }).whereNot('family', 'M2').where('uses', 0).first('id', 'source_id', 'b', 'level', 'family');
 	await recordAnswers(trx, user, [{ item: { source: 'el_question', sourceId: item.source_id }, right: true }]);
+	assert.equal(Number((await trx('learn_items').where('id', item.id).first('uses')).uses), 0, 'not at answer time');
+	await trx('learn_answer_log').whereNull('processed_at').whereNot('item_id', item.id).update({ processed_at: trx.fn.now() });
+	await processAnswerLog(trx);
 	const after = await trx('learn_items').where('id', item.id).first('b', 'uses');
 	assert.equal(after.uses, 1);
 	const theta = bOfLevel(4);

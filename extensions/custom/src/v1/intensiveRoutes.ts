@@ -45,7 +45,8 @@ import { ilGoes, sharedCards } from '../lib/lessonCards';
 import { cleanIpa, meaningFor } from '../lib/meanings';
 import { wordKey } from '../lib/dict';
 import { thumbOf } from '../lib/extensive';
-import { TOPIC_JOINS, interestOf, lessonTopicSql, rankAll, topicsParam } from '../lib/recommend';
+import { TOPIC_JOINS, interestOf, lessonTopicSql, rankAll, topicsParam, nearestLevelFirst } from '../lib/recommend';
+import { EL, levelRowOf } from '../lib/extensive';
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { UUID_RE } from '../lib/lessons';
 import { accessOf, type Access } from '../lib/gems/contentUnlocks';
@@ -147,7 +148,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 
 	// The topic is the passage's own, else its video's (lib/recommend.ts lessonTopicSql)
 	const CARD_SQL = `
-		SELECT l.id, l.short_id, l.slug, COALESCE(tt.text, l.title) AS title, l.level, %TOPIC% AS topic, COALESCE(tn.name, vt.name) AS topic_name, l.focus, l.is_premium, l.start_ms, l.end_ms,
+		SELECT l.id, l.short_id, l.slug, COALESCE(tt.text, l.title) AS title, coalesce(l.level9, l.level * 3 - 1) AS level, %TOPIC% AS topic, COALESCE(tn.name, vt.name) AS topic_name, l.focus, l.is_premium, l.start_ms, l.end_ms,
 			sv.youtube_video_id, sv.thumbnail_url, sv.channel_name,
 			(SELECT count(*)::int FROM il_sentences_v s WHERE s.lesson_id = l.id) AS sentences,
 			l.plays, l.starts
@@ -182,7 +183,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const params: any[] = [];
 		let where = '';
 		const level = Number(req.query?.level) || 0;
-		if (level >= 1 && level <= 3) { where += ' AND l.level = ?'; params.push(level); }
+		if (level >= 1 && level <= 9) { where += ' AND coalesce(l.level9, l.level * 3 - 1) = ?'; params.push(level); }
 		const focus = String(req.query?.focus || '');
 		if (focus) { where += ' AND l.focus = ?'; params.push(focus); }
 		if (String(req.query?.premium) === 'free') where += ' AND l.is_premium = false';
@@ -207,15 +208,16 @@ export function registerIntensiveRoutes(router: any, context: any) {
 				userId ? ilGoes(database, userId) : null,
 			]);
 			const found = words.length ? new Set(params[params.length - 1] as string[]) : null;
-			const all = cards.filter((r: any) => (!(level >= 1 && level <= 3) || r.level === level) && (!focus || r.focus === focus)
+			const all = cards.filter((r: any) => (!(level >= 1 && level <= 9) || r.level === level) && (!focus || r.focus === focus)
 				&& (String(req.query?.premium) !== 'free' || r.is_premium === false) && (!found || found.has(r.id)))
 				.map((r: any) => ({ ...r, ...goes?.get(r.id) }))
 				.filter((r: any) => (status === 'todo' ? !r.done && !r.open : status === 'done' ? r.done : status === 'doing' ? !r.done && r.open : true));
-			// Easier passages first: Level 1 fits best
-			const ranked = rankAll(all.map((r: any) => ({ ...card(r, acc), starts: r.starts, plays: r.plays })), interest, (r: any) => 1 - 0.15 * (Number(r.level) - 1),
-				`${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`, page * limit);
+			// My Level first, then the nearest one (not tested: Extensive's own Level, 3 for a new learner)
+			const myLevel = userId ? (await levelRowOf(database, userId)).level : EL.defaultLevel;
+			const ranked = rankAll(all.map((r: any) => ({ ...card(r, acc), starts: r.starts, plays: r.plays })), interest, () => 1,
+				`${userId || 'guest'}:${new Date().toISOString().slice(0, 10)}:${picks.join(',')}`);
 			total = all.length;
-			rows = ranked.slice((page - 1) * limit, page * limit).map(({ starts, plays, ...c }: any) => c);
+			rows = nearestLevelFirst(ranked, myLevel).slice((page - 1) * limit, page * limit).map(({ starts, plays, ...c }: any) => c);
 		} else {
 			const res2 = await database.raw(`SELECT *, count(*) OVER()::int AS full_count FROM (${cardSql(userId, langOf(req))}${where}) x${outer}
 				ORDER BY ${order} LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params);
@@ -245,7 +247,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: {
 			last_result: last?.seq ?? null,
 			open: !!open,
-			id: l.id, short_id: l.short_id, slug: l.slug, title: pickOr(tr, 'title', l.title), level: l.level, intro: pickOr(tr, 'intro', l.intro), focus: l.focus, channel: l.channel_name,
+			id: l.id, short_id: l.short_id, slug: l.slug, title: pickOr(tr, 'title', l.title), level: l.level9 ?? l.level * 3 - 1, intro: pickOr(tr, 'intro', l.intro), focus: l.focus, channel: l.channel_name,
 			// "Khám phá": what the video teaches, shown on the result (not to a learner the passage is locked for)
 			explore: locked ? null : pickOr(tr, 'explore', l.explore ?? null),
 			video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,

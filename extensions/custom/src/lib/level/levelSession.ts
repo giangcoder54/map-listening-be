@@ -14,7 +14,7 @@ import { dayKind, isPaid, planSession, sweepSessions, weekStartOf, type Stage } 
 import { LevelError, familyNames, questionsOf } from './levelQuestions';
 import { answerLines, proofLines } from '../answerLines';
 import { saveFound } from './causes';
-import { buyOffer, placementOffer, testState, windowTimes } from './levelTest';
+import { buyOffer, closeExpired, placementOffer, testState, windowTimes } from './levelTest';
 
 type Db = any;
 
@@ -43,6 +43,8 @@ function weekDays(weekStart: string, now: string, finished: Set<string>, tested:
 }
 
 export async function today(db: Db, userId: string, lang: string) {
+	// first: a test handed in now can move the level the week is planned for
+	await closeExpired(db, userId);
 	const [profile, gems] = await Promise.all([db('learner_profile').where('user_id', userId).first('level', 'bar'), gemsOf(db, userId)]);
 	const weekStart = weekStartOf();
 	const opens_at = windowTimes(weekStart).opens.toISOString();

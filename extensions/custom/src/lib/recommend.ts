@@ -228,3 +228,9 @@ export function rankAll<T extends RecRow>(rows: T[], interest: Interest, fit: (r
 		return [...out, ...rows.filter((r) => r.done)];
 	} finally { rnd = prev; }
 }
+
+/** The learner's Level first, then the nearest (an easier one before a harder one); finished ones last. Ties keep their order */
+export function nearestLevelFirst<T extends { done?: boolean; level?: number | string }>(rows: T[], level: number): T[] {
+	const far = (r: T) => { const d = Number(r.level) - level; return (r.done ? 100 : 0) + Math.abs(d) * 2 + (d > 0 ? 1 : 0); };
+	return [...rows].sort((a, b) => far(a) - far(b));
+}

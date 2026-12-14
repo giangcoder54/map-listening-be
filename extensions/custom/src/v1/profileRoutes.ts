@@ -7,9 +7,9 @@
  */
 import { IL, labelCounts } from '../lib/intensive';
 import { vnDay } from '../lib/days';
+import { levelRowOf } from '../lib/extensive';
 
 const KNOWN_DAYS = 21;
-const EL_DEFAULT_LEVEL = 3;
 
 export function registerProfileRoutes(router: any, context: any) {
 	const { database, logger } = context;
@@ -27,7 +27,7 @@ export function registerProfileRoutes(router: any, context: any) {
 				labelCounts(database, userId),
 				database.raw(`SELECT count(DISTINCT lesson_id)::int AS done, coalesce(sum(listened_s), 0)::int AS listened_s
 					FROM el_attempts WHERE user_id = ? AND finished_at IS NOT NULL`, [userId]),
-				database('el_levels').select('level').where('user_id', userId).first(),
+				levelRowOf(database, userId),
 				database.raw(`SELECT count(*)::int AS all,
 						count(*) FILTER (WHERE c.last_review IS NOT NULL AND c.stability >= ?)::int AS known,
 						count(*) FILTER (WHERE c.last_review IS NOT NULL AND c.stability < ?)::int AS learning
@@ -38,7 +38,7 @@ export function registerProfileRoutes(router: any, context: any) {
 			return res.json({ success: true, data: {
 				time: time.rows[0],
 				il: { done: il.rows[0].done, main },
-				el: { done: el.rows[0].done, listened_s: el.rows[0].listened_s, level: level?.level ?? EL_DEFAULT_LEVEL },
+				el: { done: el.rows[0].done, listened_s: el.rows[0].listened_s, level: level.level },
 				words: words.rows[0],
 			} });
 		} catch (error) {

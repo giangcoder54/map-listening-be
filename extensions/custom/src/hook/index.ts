@@ -1,4 +1,5 @@
-import { rankWindows } from '../lib/level/levelTest';
+import { closeExpired, rankWindows } from '../lib/level/levelTest';
+import { processAnswerLog } from '../lib/level/itemStats';
 import { defineHook } from '@directus/extensions-sdk';
 import { registerSepayRawBody } from './sepayRawBody';
 import { registerLessonReadyCheck } from './lessonReadyCheck';
@@ -42,9 +43,22 @@ export default defineHook((registerEvents, context) => {
 		await context.database.raw('SELECT learn_index_sync()').catch((e: any) => context.logger?.error?.(`[level] index sync failed: ${String(e)}`));
 	});
 
-	// Weekly test: "Top x%" once a window is closed (lib/level/levelTest.ts)
+	// Weekly test: hand in the ones whose time ran out, then "Top x%" once a window is closed (lib/level/levelTest.ts)
 	registerEvents.schedule('20 * * * *', async () => {
+		const failed = (e: unknown) => context.logger?.error?.(`[level] closing a test failed: ${String(e)}`);
+		await closeExpired(context.database, undefined, failed).catch(failed);
 		await rankWindows(context.database).catch((e: any) => context.logger?.error?.(`[level] ranking failed: ${String(e)}`));
+	});
+
+	// Each question's uses, right answers and difficulty from the day's answers, 03:10 Vietnam time (lib/level/itemStats.ts)
+	registerEvents.schedule('10 20 * * *', async () => {
+		try {
+			const done = await processAnswerLog(context.database);
+			if (done) context.logger?.info?.(`[level] question stats: ${done.answers} answers, ${done.questions} questions, ${done.deleted} old rows deleted`);
+		} catch (e: any) {
+			context.logger?.error?.(`[level] question stats failed: ${String(e)}`);
+			await notifyAdmin(`Job thống kê câu hỏi (03:10) lỗi: ${String(e?.message || e).slice(0, 300)}. Đêm sau chạy bù phần còn lại.`).catch(() => {});
+		}
 	});
 
 	// "The word in other videos": pick the lines of common words again, Mondays 03:30 Vietnam time (a few minutes

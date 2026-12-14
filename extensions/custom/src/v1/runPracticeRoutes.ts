@@ -39,7 +39,7 @@ export function registerRunPracticeRoutes(router: any, context: any) {
 	// ── Practice bank (lib/bank.ts) ───────────────────────────────────────
 
 	/**
-	 * The bank, a page at a time: ?page=1&limit=24 and the filters rule (a rule's slug), level (1-3),
+	 * The bank, a page at a time: ?page=1&limit=24 and the filters rule (a rule's slug), level (1-9),
 	 * show (free | todo), source (bank: only sentences written for the bank | lesson: the ones taken from lessons). Order is the bank's own (videos, then as said), with `n` as the number.
 	 */
 	router.get('/listening-lab/practice', async (req: any, res: any) => {
@@ -59,7 +59,7 @@ export function registerRunPracticeRoutes(router: any, context: any) {
 				e.n++;
 				rules.set(it.skill_slug, e);
 			}
-			const shown = cards.filter((c) => (!rule || c.rule.slug === rule) && (!level || c.difficulty === level) && (show !== 'free' || !c.locked) && (show !== 'todo' || !c.done) && (!source || (source === 'bank') === c.own));
+			const shown = cards.filter((c) => (!rule || c.rule.slug === rule) && (!level || c.level === level) && (show !== 'free' || !c.locked) && (show !== 'todo' || !c.done) && (!source || (source === 'bank') === c.own));
 			const thumbs = [...new Map(all.map((it) => [it.practice_id, it.thumbnail_url || `https://i.ytimg.com/vi/${it.youtube_video_id}/hqdefault.jpg`])).values()];
 			return res.json({
 				success: true,
@@ -177,7 +177,7 @@ export function bankKit(context: any) {
 		const source = String(req.query?.source || '');
 		const ok = (x: BankItem) => {
 			const c = bankCardOf(x, ctx);
-			return !c.locked && (!rule || c.rule.slug === rule) && (!level || c.difficulty === level) && (show !== 'todo' || !c.done) && (!source || (source === 'bank') === c.own);
+			return !c.locked && (!rule || c.rule.slug === rule) && (!level || c.level === level) && (show !== 'todo' || !c.done) && (!source || (source === 'bank') === c.own);
 		};
 		const next = all.find((x) => x.n > it.n && ok(x)) || all.find((x) => x.n !== it.n && ok(x)) || null;
 		return { card: bankCardOf(it, ctx), next: next ? next.id : null };
@@ -210,6 +210,7 @@ export function bankKit(context: any) {
 			video: { short_id: it.video_short_id, title: it.video_title },
 			rule: { slug: it.skill_slug, name: it.skill_name },
 			difficulty: it.difficulty,
+			level: Number(it.level),
 			/** Written for the bank (a hidden lesson of kind 'bank'), not taken from a lesson */
 			own: it.lesson_kind === 'bank',
 			is_premium: it.is_premium, locked,

@@ -10,7 +10,7 @@
  */
 import { notify } from '../notify';
 import { dayKind, weekStartOf } from './planner';
-import { testState } from './levelTest';
+import { closeExpired, testState } from './levelTest';
 import { vnDay } from '../days';
 
 const vnTime = (now: Date) => new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(11, 16);
@@ -21,6 +21,7 @@ export async function levelNotices(db: any, userId: string, now = new Date()) {
 	if (!profile?.level) return;
 	const week = weekStartOf(now);
 	const day = vnDay(now);
+	await closeExpired(db, userId);
 	const state = await testState(db, userId, profile.level, now);
 
 	if (state.open && !state.submitted) {

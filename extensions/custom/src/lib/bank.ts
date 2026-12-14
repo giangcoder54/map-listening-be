@@ -37,7 +37,7 @@ export const CLIP_FILTER = `
 		WHERE (ch.status <> 'published' OR ch.ends_at > now()) AND st->>'clip_id' = c.id::text)`;
 
 export type BankItem = {
-	id: string; n: number; lesson_id: string; lesson_kind: string; difficulty: 1 | 2 | 3; skill_slug: string; skill_name: string;
+	id: string; n: number; lesson_id: string; lesson_kind: string; difficulty: 1 | 2 | 3; /** The learner's Level scale, 1–9 */ level: number; skill_slug: string; skill_name: string;
 	practice_id: string; video_short_id: string; video_title: string; youtube_video_id: string; thumbnail_url: string | null;
 	is_premium: boolean; price_xu: number | null;
 };
@@ -60,7 +60,7 @@ function askable(r: any) {
  */
 export async function loadBankItems(db: any, where: { clipId?: string } = {}): Promise<BankItem[]> {
 	const { rows } = await db.raw(`
-		SELECT c.id, c.lesson_id, l.kind AS lesson_kind, c.difficulty, s.slug AS skill_slug, s.name AS skill_name,
+		SELECT c.id, c.lesson_id, l.kind AS lesson_kind, c.difficulty, coalesce(c.level9, coalesce(c.difficulty, 2) * 3 - 1) AS level, s.slug AS skill_slug, s.name AS skill_name,
 			p.id AS practice_id, p.short_id AS video_short_id, p.title AS video_title, p.is_premium, p.price_xu,
 			sv.youtube_video_id, sv.thumbnail_url, c.answer, c.focus_text, c.transcript, l.text AS lesson_text,
 			EXISTS (SELECT 1 FROM listening_clip_questions q WHERE q.clip_id = c.id) AS has_question
