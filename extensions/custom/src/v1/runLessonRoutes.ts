@@ -30,6 +30,8 @@ import { REVIEW } from '../lib/review';
 import { COIN, CoinError, earnCoins, payRetest, streakDayXu, type CoinReason } from '../lib/gems/coins';
 import { goalRunOf, lessonXp, recordPractice, vnDay, DEFAULT_GOAL } from '../lib/gems/xp';
 import { recordAnswers } from '../lib/level/ability';
+import { namedMoves } from '../lib/level/levelQuestions';
+import { langOf } from '../lib/extensive';
 import { mistakeOf, type Mistake } from '../lib/mistakes';
 import { normalizeAnswer } from './engagementRoutes';
 import { subsOf } from '../lib/subs';
@@ -258,6 +260,8 @@ export function registerRunLessonRoutes(router: any, context: any) {
 						why = practiceOf(written?.practice).find((s) => s.clip_id === item.clip_id)?.why || {};
 					}
 					mistake = mistakeOf(item.format === 'type' ? answer : targetOf(clip), given, why);
+					// Picked from tiles or choices, not spelt: a near word is the wrong word, not a spelling slip
+					if (mistake?.kind === 'typo' && item.format !== 'type' && item.format !== 'gap') mistake = { ...mistake, kind: 'word' };
 				}
 				const listens = Math.max(1, Math.min(20, Math.round(Number(body.listens) || 1)));
 				const timeMs = Number.isFinite(body.time_ms) ? Math.max(0, Math.min(3_600_000, Math.round(body.time_ms))) : null;
@@ -339,8 +343,10 @@ export function registerRunLessonRoutes(router: any, context: any) {
 
 			// A failure here never loses the answer
 			if (learner.userId && out.record) {
-				await recordAnswers(database, learner.userId, [{ item: { source: 'clip', sourceId: out.record.clipId }, right: out.record.right, assisted: out.record.assisted }])
-					.catch((e: any) => logger?.error?.(`[level] clip answer: ${e?.message}`));
+				const rec = await recordAnswers(database, learner.userId, [{ item: { source: 'clip', sourceId: out.record.clipId }, right: out.record.right, assisted: out.record.assisted }])
+					.catch((e: any) => { logger?.error?.(`[level] clip answer: ${e?.message}`); return null; });
+				// The page adds these up over the run and shows "Nối âm 62% → 65%" at its end
+				if (rec?.moves.length) (out.data as any).skills = await namedMoves(database, rec.moves, langOf(req.body?.lang ?? req.query?.lang)).catch(() => []);
 			}
 
 			// A practice day (the streak); a learner counted once per lesson

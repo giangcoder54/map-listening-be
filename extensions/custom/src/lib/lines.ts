@@ -37,6 +37,9 @@ export async function linesOf(db: any, videoId: string, from = 0, to = 2_147_483
 	return linesIn(v?.transcript, from, to).map((c) => ({ ...c, id: '' }));
 }
 
+/** Some translations mark words to learn (**x**) and notes ({{x}}). Only Extensive colours them; everywhere else strips them */
+export const plainTr = (t: string) => t.replace(/\*\*|\{\{|\}\}/g, '');
+
 /** A line's translation. `stale`: the English changed since it was made, so learners do not see it */
 export type LineSub = { text: string; stale: boolean; origin: 'ai' | 'human' };
 

@@ -1,0 +1,101 @@
+-- Questions to look at again (admin "Câu cần xem lại"): the team sets a question's Level, hides it, or says it is fine.
+-- level_locked: the team's Level stays when the index is synced from the lesson. checked_uses: how many answers it had
+-- when the team said it is fine, so it is listed again only after new ones.
+ALTER TABLE learn_items ADD COLUMN IF NOT EXISTS level_locked boolean NOT NULL DEFAULT false;
+ALTER TABLE learn_items ADD COLUMN IF NOT EXISTS checked_uses integer;
+-- hidden from the review screen: only these are listed there as hidden (a rejected test question is not)
+ALTER TABLE learn_items ADD COLUMN IF NOT EXISTS hidden_at timestamptz;
+
+CREATE OR REPLACE FUNCTION learn_index_sync() RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+	n_added integer;
+	n_updated integer;
+	n_off integer;
+BEGIN
+	PERFORM pg_advisory_xact_lock(hashtext('learn_index_sync'));
+	UPDATE listening_clips SET level9 = clip_level9(difficulty, transcript, start_time, end_time) WHERE level9 IS NULL;
+
+	DROP TABLE IF EXISTS _learn_src;
+	CREATE TEMP TABLE _learn_src ON COMMIT DROP AS
+	-- Extensive questions
+	SELECT 'el_question'::text AS source, q.id AS source_id, ''::text AS source_key, l.source_video_id AS video,
+		coalesce(g.start_ms, l.start_ms) AS start_ms, coalesce(g.end_ms, l.end_ms) AS end_ms,
+		LEAST(9, GREATEST(1, l.level))::smallint AS level, NULL::text AS accent, NULL::smallint AS wpm, l.topic AS topic, NULL::uuid AS skill_id,
+		CASE q.kind WHEN 'detail' THEN 'M3' WHEN 'why' THEN 'M3' WHEN 'inference' THEN 'M6' WHEN 'attitude' THEN 'M6' ELSE 'M1' END AS family,
+		CASE WHEN l.preview_questions THEN 'F5' ELSE 'F4' END AS format,
+		md5(q.options::text || '|' || q.answer::text) AS hash
+	FROM el_questions q JOIN el_lessons l ON l.id = q.lesson_id LEFT JOIN el_segments g ON g.id = q.segment_id
+	WHERE l.status = 'published'
+	UNION ALL
+	-- Intensive: the gist question of a passage
+	SELECT 'il_gist', l.id, '', l.source_video_id, l.start_ms, l.end_ms, coalesce(l.level9, 5)::smallint, l.accent, NULL::smallint, l.topic, NULL::uuid,
+		'M1', 'F4', md5(l.gist_options::text || '|' || l.gist_answer::text)
+	FROM il_lessons l WHERE l.status = 'published'
+	UNION ALL
+	-- Intensive: each trap whose rule belongs to a family
+	SELECT * FROM (
+		SELECT DISTINCT ON (s.id, lower(trim(t->>'text')))
+			'il_trap'::text, s.id, lower(trim(t->>'text')), l.source_video_id, s.start_ms, s.end_ms, coalesce(l.level9, 5)::smallint,
+			coalesce(s.accent, l.accent), s.wpm, l.topic, sk.id, sk.diag_family, 'F1'::text, md5(lower(trim(t->>'text')))
+		FROM il_sentences s JOIN il_lessons l ON l.id = s.lesson_id
+		CROSS JOIN LATERAL jsonb_array_elements(s.traps) t
+		JOIN listening_skills sk ON sk.slug = t->>'skill' AND sk.diag_family IS NOT NULL
+		WHERE l.status = 'published' AND coalesce(trim(t->>'text'), '') <> ''
+		ORDER BY s.id, lower(trim(t->>'text'))
+	) traps
+	UNION ALL
+	-- Clips of rule lessons and the practice bank
+	SELECT 'clip', c.id, '', c.source_video_id, round(c.start_time * 1000)::int, round(c.end_time * 1000)::int, c.level9,
+		c.accent::text, clip_wpm(c.transcript, c.start_time, c.end_time), NULL, sk.id, sk.diag_family,
+		CASE WHEN EXISTS (SELECT 1 FROM listening_clip_questions cq WHERE cq.clip_id = c.id) THEN 'F4' WHEN c.answer_format IN ('choice', 'bank') THEN 'F2' ELSE 'F3' END,
+		md5(coalesce(c.answer, '') || '|' || coalesce(c.focus_text, '') || '|' || coalesce(c.choices::text, ''))
+	FROM listening_clips c
+	JOIN listening_lessons ls ON ls.id = c.lesson_id AND ls.status = 'published' AND ls.kind IN ('pattern', 'mixed', 'bank')
+	JOIN listening_skills sk ON sk.id = ls.skill_id AND sk.diag_family IS NOT NULL
+	WHERE c.status = 'published' AND c.source_video_id IS NOT NULL AND c.start_time IS NOT NULL AND c.end_time > c.start_time
+		AND NOT EXISTS (SELECT 1 FROM practice_hidden_clips h WHERE h.clip_id = c.id);
+
+	INSERT INTO learn_passages (source_video_id, start_ms, end_ms, level, accent, wpm, topic, pool)
+	SELECT DISTINCT ON (s.video, s.start_ms, s.end_ms) s.video, s.start_ms, s.end_ms, s.level, s.accent, s.wpm, s.topic,
+		CASE WHEN EXISTS (SELECT 1 FROM learn_passages p WHERE p.source_video_id = s.video AND p.pool = 'test') THEN 'test' ELSE 'practice' END
+	FROM _learn_src s
+	ORDER BY s.video, s.start_ms, s.end_ms, s.wpm NULLS LAST, s.topic NULLS LAST
+	ON CONFLICT (source_video_id, start_ms, end_ms) DO NOTHING;
+
+	WITH up AS (
+		INSERT INTO learn_items AS i (passage_id, source, source_id, source_key, family, skill_id, format, level, b, answer_hash)
+		SELECT p.id, s.source, s.source_id, s.source_key, s.family, s.skill_id, s.format, s.level, (s.level - 5) * 0.5, s.hash
+		FROM _learn_src s JOIN learn_passages p ON p.source_video_id = s.video AND p.start_ms = s.start_ms AND p.end_ms = s.end_ms
+		ON CONFLICT (source, source_id, source_key) DO UPDATE SET
+			passage_id = EXCLUDED.passage_id,
+			family = CASE WHEN i.reviewed THEN i.family ELSE EXCLUDED.family END,
+			skill_id = CASE WHEN i.reviewed THEN i.skill_id ELSE EXCLUDED.skill_id END,
+			format = EXCLUDED.format,
+			level = CASE WHEN i.level_locked THEN i.level ELSE EXCLUDED.level END,
+			-- a new answer is a new question: what was measured about the old one is dropped
+			b = CASE WHEN i.answer_hash IS DISTINCT FROM EXCLUDED.answer_hash THEN CASE WHEN i.level_locked THEN (i.level - 5) * 0.5 ELSE EXCLUDED.b END
+				WHEN i.uses = 0 AND i.level <> EXCLUDED.level AND NOT i.level_locked THEN EXCLUDED.b ELSE i.b END,
+			checked_uses = CASE WHEN i.answer_hash IS DISTINCT FROM EXCLUDED.answer_hash THEN NULL ELSE i.checked_uses END,
+			uses = CASE WHEN i.answer_hash IS DISTINCT FROM EXCLUDED.answer_hash THEN 0 ELSE i.uses END,
+			correct = CASE WHEN i.answer_hash IS DISTINCT FROM EXCLUDED.answer_hash THEN 0 ELSE i.correct END,
+			answer_hash = EXCLUDED.answer_hash,
+			active = true,
+			date_updated = now()
+		WHERE NOT i.active OR i.passage_id <> EXCLUDED.passage_id OR i.format <> EXCLUDED.format OR (NOT i.level_locked AND i.level <> EXCLUDED.level)
+			OR i.answer_hash IS DISTINCT FROM EXCLUDED.answer_hash
+			OR (NOT i.reviewed AND (i.family <> EXCLUDED.family OR i.skill_id IS DISTINCT FROM EXCLUDED.skill_id))
+		RETURNING (xmax = 0) AS inserted
+	)
+	SELECT count(*) FILTER (WHERE inserted), count(*) FILTER (WHERE NOT inserted) INTO n_added, n_updated FROM up;
+
+	UPDATE learn_items i SET active = false, date_updated = now()
+	WHERE i.active AND i.state <> 'draft'
+		AND CASE WHEN i.source = 'test_question'
+			-- test questions are written straight into the index (they are never a published lesson): off only when deleted
+			THEN NOT EXISTS (SELECT 1 FROM test_questions t WHERE t.id = i.source_id)
+			ELSE NOT EXISTS (SELECT 1 FROM _learn_src s WHERE s.source = i.source AND s.source_id = i.source_id AND s.source_key = i.source_key)
+		END;
+	GET DIAGNOSTICS n_off = ROW_COUNT;
+
+	RETURN jsonb_build_object('added', n_added, 'updated', n_updated, 'off', n_off);
+END $$;

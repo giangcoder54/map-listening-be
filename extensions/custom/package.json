@@ -46,6 +46,7 @@
 		"test:presence": "esbuild test/presence.test.ts --bundle --platform=node --format=esm --outfile=test/.out/presence.test.mjs --log-level=warning && docker exec map-listening-api node --test /directus/extensions/custom/test/.out/presence.test.mjs",
 		"test:stars": "esbuild test/stars.test.ts --bundle --platform=node --format=esm --outfile=test/.out/stars.test.mjs --log-level=warning && docker exec map-listening-api node --test /directus/extensions/custom/test/.out/stars.test.mjs",
 		"test:level": "esbuild test/level.test.ts --bundle --platform=node --format=esm --outfile=test/.out/level.test.mjs --log-level=warning && docker exec map-listening-api node --test /directus/extensions/custom/test/.out/level.test.mjs",
+		"test:daily": "esbuild test/dailyPath.test.ts --bundle --platform=node --format=esm --outfile=test/.out/dailyPath.test.mjs --log-level=warning && docker exec map-listening-api node --test /directus/extensions/custom/test/.out/dailyPath.test.mjs",
 		"test:runs": "esbuild test/runs.test.ts --bundle --platform=node --format=esm --outfile=test/.out/runs.test.mjs --log-level=warning && docker exec map-listening-api node --test /directus/extensions/custom/test/.out/runs.test.mjs"
 	},
 	"devDependencies": {

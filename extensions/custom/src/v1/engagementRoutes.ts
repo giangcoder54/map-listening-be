@@ -2,7 +2,8 @@
  * Daily goal, XP, streak, leaderboard and spaced review.
  *
  *   GET   /me/engagement          XP today / this week, daily goal, streak, level, freezes,
- *                                 goal days in a row, rewards not shown yet, reviews due, phrases due
+ *                                 goal days in a row, rewards not shown yet, reviews due, phrases due,
+ *                                 learn (Level of the Level path and % to the next one)
  *   POST  /me/rewards/seen        { ids } the rewards were shown to the learner
  *   GET   /me/settings            daily goal, hidden from the leaderboard, learning goal,
  *                                 practice (how steps 2 and 3 are played, lib/lessons.ts PRACTICE)
@@ -14,7 +15,6 @@
  * XP, streak, freezes and rewards: lib/gems/xp.ts (rules, the ledger, the reads). Days are Vietnam days.
  */
 import { PRACTICE, UUID_RE, acceptOf, answerOf, practicePrefsOf } from '../lib/lessons';
-import { reviewPrompt } from '../lib/reviewDue';
 import { freeBeta } from '../lib/growth/growthConfig';
 import { DEFAULT_GOAL, TZ, XP, engagementOf, recordPractice } from '../lib/gems/xp';
 
@@ -100,13 +100,16 @@ export function registerEngagementRoutes(router: any, context: any) {
 		const userId = needUser(req, res);
 		if (!userId) return;
 		try {
-			// The daily review popup's question rides along (lib/reviewDue.ts), so the popup needs no request of its own
-			const [engagement, { due, review }, phrasesDue] = await Promise.all([
+			// No review count or popup question any more: old words come back in the Level session (web docs/archive/one-daily-path-plan.md)
+			const [engagement, phrasesDue, learn] = await Promise.all([
 				engagementOf(database, userId),
-				reviewPrompt(database, userId),
 				database('phrase_progress').where('user_id', userId).where('due', '<=', database.fn.now()).count('* as n').first(),
+				// The header's Level badge (level 0: no entry test yet). A failure only hides the badge
+				database('learner_profile').where('user_id', userId).first('level', 'bar')
+					.then((p: any) => ({ level: Number(p?.level) || 0, bar: Number(p?.bar) || 0 }))
+					.catch(() => null),
 			]);
-			return res.json({ success: true, data: { ...engagement, user_id: userId, reviews_due: due, review, phrases_due: Number(phrasesDue?.n) || 0 } });
+			return res.json({ success: true, data: { ...engagement, user_id: userId, phrases_due: Number(phrasesDue?.n) || 0, learn } });
 		} catch (error) {
 			return fail(res, 'Load engagement', error);
 		}

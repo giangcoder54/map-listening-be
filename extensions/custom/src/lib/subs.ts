@@ -1,3 +1,5 @@
+import { plainTr } from './lines';
+
 /**
  * Vietsub: what a clip's lines mean in the learner's language, shown once an item is answered
  * (2026-11-08_video_lines.sql). Never while listening: the learner would read, not listen, and a
@@ -32,7 +34,7 @@ export async function subsOf(database: any, clipId: string, locale: unknown): Pr
 		speaker: r.speaker || null,
 		partial: !!r.partial,
 		text: r.text,
-		tr: !r.partial && r.fresh && r.tr ? String(r.tr) : null,
+		tr: !r.partial && r.fresh && r.tr ? plainTr(String(r.tr)) : null,
 	}));
 	return lines.some((l) => l.tr) ? { lang, lines } : null;
 }

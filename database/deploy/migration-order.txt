@@ -54,3 +54,12 @@
 2027-02-16_spoken_phrases.sql
 2027-02-17_word_pairs.sql
 2027-02-18_first_word_notes.sql
+2027-02-19_word_marks.sql
+2027-02-20_miss_causes.sql
+2027-02-21_main_idea_name.sql
+2027-02-22_item_review.sql
+2027-02-23_cover_video.sql
+2027-02-24_passage_labels.sql
+2027-02-25_session_day.sql
+2027-02-26_reach.sql
+2027-02-27_word_clips.sql

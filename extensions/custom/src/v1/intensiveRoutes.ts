@@ -35,9 +35,10 @@
  */
 import { applyEvidence, intensiveAnswers, intensiveEvidence } from '../lib/evidence';
 import { recordAnswers } from '../lib/level/ability';
+import { namedMoves } from '../lib/level/levelQuestions';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { dueReviews } from '../lib/reviewDue';
-import { subsOfLines } from '../lib/lines';
+import { plainTr, subsOfLines } from '../lib/lines';
 import { sameAs } from '../lib/ilParts';
 import { IL, FUNCTION_WORDS, LABELS, diffWords, hintOf, isRight, labelMisses, likelyUnknown, withChunks, rankOf, sameWord, toConfirm, type Heard, sentenceLabel, tokens, type Label, type Trap, labelCounts } from '../lib/intensive';
 import { ilGoes, sharedCards } from '../lib/lessonCards';
@@ -119,7 +120,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			database('il_sentences_v as s').join('video_line_translations as t', 't.line_id', 's.line_id')
 				.select('s.n', 't.text').where({ 's.lesson_id': lessonId, 't.languages_code': lang }).whereRaw('t.source_hash = md5(s.text)'),
 		]);
-		return new Map<string, string>([...rows.map((r: any) => [r.key, r.text] as [string, string]), ...subs.map((r: any) => [`s${r.n}:sub`, r.text] as [string, string])]);
+		return new Map<string, string>([...rows.map((r: any) => [r.key, r.text] as [string, string]), ...subs.map((r: any) => [`s${r.n}:sub`, plainTr(r.text)] as [string, string])]);
 	};
 	const pickOr = (tr: Map<string, string> | null, key: string, base: string | null) => tr?.get(key) ?? base;
 	const b64 = (t: string | null) => (t ? Buffer.from(String(t), 'utf8').toString('base64') : undefined);
@@ -736,13 +737,15 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		let xp = 0;
 		let gems = 0;
 		let firstTime = false;
+		/** The skills this passage moved: "Nối âm 62% → 65%" on the result */
+		let skills: any[] = [];
 		// Only the request that closes the attempt counts it (a double click sends several)
 		if (!a.finished_at && (await database('il_attempts').where('id', a.id).whereNull('finished_at').update({ finished_at: database.fn.now() }))) {
 			const first = !(await database('il_attempts').where({ user_id: userId, lesson_id: a.lesson_id }).whereNotNull('finished_at').whereNot('id', a.id).first());
 			firstTime = first;
 			// What the passage showed about this learner's ear (profile_evidence); a failure here never blocks finishing
 			try { await applyEvidence(database, userId, 'il', a.id, await intensiveEvidence(database, a.id, a.lesson_id)); } catch (e: any) { logger?.error?.(`[diag] il evidence: ${e?.message}`); }
-			try { await recordAnswers(database, userId, await intensiveAnswers(database, a.id, a.lesson_id)); } catch (e: any) { logger?.error?.(`[level] il answers: ${e?.message}`); }
+			try { skills = await namedMoves(database, (await recordAnswers(database, userId, await intensiveAnswers(database, a.id, a.lesson_id))).moves, langOf(req)); } catch (e: any) { logger?.error?.(`[level] il answers: ${e?.message}`); }
 			const won = await recordPractice(database, userId, {
 				attempts: sentences.size,
 				xp: first
@@ -766,7 +769,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		for (const s of await database('il_sentences_v').select('n', 'sub').where('lesson_id', a.lesson_id)) if (s.sub) subs[String(s.n)] = s.sub;
 		const tr = await trOf(a.lesson_id, langOf(req));
 		if (tr) for (const [k, v] of tr) if (/^s\d+:sub$/.test(k)) subs[k.slice(1, -4)] = v;
-		return res.json({ success: true, data: { gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, sentences: [...sentences.values()], labels, xp, gems, first: firstTime, subs, ...(await mainOf(userId)) } });
+		return res.json({ success: true, data: { gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, sentences: [...sentences.values()], labels, xp, gems, skills, first: firstTime, subs, ...(await mainOf(userId)) } });
 	}));
 
 	/** A finished go opened again (the result page, /listening-lab/intensive/<key>?result=<id>): each sentence as the

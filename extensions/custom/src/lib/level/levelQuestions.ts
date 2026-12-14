@@ -34,6 +34,7 @@ export type Question = {
 	meaning?: string
 	pos?: string | null
 	line_tr?: string | null
+	line_mark?: string | null
 	/** a new word in a video: the sentence said just before, played first so there is something to guess from */
 	before?: { start: number; text: string; tr: string | null } | null
 	/** shown after the guess: what the word means in this sentence, and what it often goes with (table lex_notes) */
@@ -82,7 +83,7 @@ export function gapOf(text: string, phrase: string) {
 export async function questionsOf(db: Db, itemIds: string[], lang: string): Promise<Map<string, Question>> {
 	const out = new Map<string, Question>();
 	if (!itemIds.length) return out;
-	const items = await db('learn_items').whereIn('id', itemIds).select('id', 'source', 'source_id', 'source_key', 'family', 'format');
+	const items = await db('learn_items').whereIn('id', itemIds).select('id', 'source', 'source_id', 'source_key', 'family', 'format', 'cover_video');
 	// the ids that are not in the index are the new words of a session
 	const indexed = new Set(items.map((i: any) => i.id));
 	for (const [id, q] of await wordQuestions(db, itemIds.filter((x) => !indexed.has(x)), lang)) out.set(id, q);
@@ -188,7 +189,16 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string): Prom
 			});
 		}
 	}
+	// the team ticked "cover the picture": the same cover as for subtitles drawn into the video
+	for (const item of items) { const q = item.cover_video ? out.get(item.id) : undefined; if (q) q.burned = true; }
 	return out;
+}
+
+/** Skill moves of a finished lesson with their names, for its result screen (lib/level/ability.ts recordAnswers) */
+export async function namedMoves(db: Db, moves: { family: string; before: number; after: number }[] | undefined, lang: string) {
+	if (!moves?.length) return [];
+	const name = await familyNames(db, lang);
+	return moves.map((m) => ({ ...m, name: name(m.family) }));
 }
 
 /** Family names in the learner's language */

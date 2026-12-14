@@ -1,7 +1,7 @@
 /**
  * The daily review, one session for every kind of card (spec: "Intensive: ôn tập theo loại lỗi").
  *
- *   GET  /daily-review                    ?size=25  the learner's day: cards due (words, sound patterns, pairs, spelling, sentences),
+ *   GET  /daily-review                    ?size=25&kinds=word  the learner's day (kinds: only these, e.g. the words a Level session reviews): cards due (words, sound patterns, pairs, spelling, sentences),
  *                                         each as one exercise; `prompt` = the popup is due (once a day), `compact` = three "later"s in a row
  *   GET  /daily-review/status             {total, minutes, prompt, compact, skips} without building a session: what the popup asks on every page load
  *   POST /daily-review/answer             { kind, id, choice?, token?, typed?, gotit?, listens?, slow?, ms? } -> right or not, what to learn from it
@@ -25,6 +25,7 @@ import { targetOf } from '../lib/runs';
 import { mixUps } from '../lib/mixups';
 import { masteryOf } from '../lib/review';
 import { readClips, wrongOf } from './lessonRoutes';
+import { meaningChoices } from '../lib/level/levelWords';
 import { cleanIpa, meaningFor, meaningPool, shorten } from '../lib/meanings';
 import { recordPractice, vnDay } from '../lib/gems/xp';
 import { CAP, KINDS, SECONDS, reviewPrompt, type Kind } from '../lib/reviewDue';
@@ -79,7 +80,7 @@ export function registerReviewRoutes(router: any, context: any) {
 			let at = Date.now();
 			try {
 				if (q) {
-					const re = `\m(${g.map(phraseRe).join('|')})\M`;
+					const re = `\\m(${g.map(phraseRe).join('|')})\\M`;
 					const { rows } = await database.raw(`
 						SELECT video_id, start_ms AS start, end_ms AS "end", text FROM transcript_lines
 						WHERE tsv @@ to_tsquery('simple', ?) AND text ~* ? AND end_ms - start_ms BETWEEN 1200 AND 8000
@@ -234,19 +235,23 @@ export function registerReviewRoutes(router: any, context: any) {
 			const clip = { video_id: line.video_id, start: line.start, end: line.end };
 			// The meaning in the learner's language (the Wiktionary edition of it), else the one saved with the word
 			const found = await meaningFor(database, r.word, lang);
-			const meaning = found?.short || (r.meaning ? shorten(String(r.meaning)) : '');
-			// A word seen for the first time is taught before it is asked: the word, how it sounds, what it means, a line it is said in
-			const learn = Number(r.reps) === 0 && streak === 0 ? { word: r.shown, ipa: cleanIpa(r.ipa) || (await fromDict(r.word, lang)).ipa, meaning: found?.meaning || r.meaning || meaning, text: line.text || '' } : undefined;
-			const base2 = learn ? { ...base, learn } : base;
+			// A Vietnamese learner sees the meaning saved with the word (the sense it was taught or saved in), not the dictionary's first
+			const saved = lang.startsWith('vi') && r.meaning ? String(r.meaning) : '';
+			// Every option in one casing and no full stop, so the look never gives the answer away (as lib/level/levelWords.ts)
+			const tidy = (m: string) => m.trim().replace(/\.+$/, '').replace(/^\p{Lu}(?=\p{Ll}|\s)/u, (c) => c.toLowerCase());
+			const meaning = tidy((saved && shorten(saved)) || found?.short || (r.meaning ? shorten(String(r.meaning)) : ''));
 			if (streak === 0 && meaning) {
-				const wrong = await wrongMeanings(meaning, found?.pos ?? null, lang);
-				if (wrong.length >= 1) return { ...base2, mode: 'choose', prompt: 'meaning', term: r.shown, clip, options: shuffle([meaning, ...wrong]), token: tag(id, meaning) };
+				// Vietnamese: the new words stage's pool (lib/level/levelWords.ts), common meanings of the same part of speech;
+				// another language, or a word the lexicon does not have: the dictionary's meanings
+				const lexicon = lang.startsWith('vi') ? await meaningChoices(database, r.word, meaning) : null;
+				const wrong = (lexicon && lexicon.length >= 2 ? lexicon : await wrongMeanings(meaning, found?.pos ?? null, lang)).map(tidy).filter((w: string) => w.toLowerCase() !== meaning.toLowerCase());
+				if (wrong.length >= 1) return { ...base, mode: 'choose', prompt: 'meaning', term: r.shown, clip, options: shuffle([meaning, ...wrong]), token: tag(id, meaning) };
 			}
-			if (streak === 2 && meaning) return { ...base2, mode: 'type', prompt: 'recall', hint: meaning, clip, letters: r.shown.length };
-			if (streak >= 2) return { ...base2, mode: 'type', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}) };
+			if (streak === 2 && meaning) return { ...base, mode: 'type', prompt: 'recall', hint: meaning, clip, letters: r.shown.length };
+			if (streak >= 2) return { ...base, mode: 'type', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}) };
 			const wrong = await lookAlikes(r.word);
-			if (wrong.length < 1) return { ...base2, mode: 'type', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}) };
-			return { ...base2, mode: 'choose', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}), options: shuffle([r.shown, ...wrong]), token: tag(id, r.shown) };
+			if (wrong.length < 1) return { ...base, mode: 'type', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}) };
+			return { ...base, mode: 'choose', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}), options: shuffle([r.shown, ...wrong]), token: tag(id, r.shown) };
 		}
 		// pattern / pair / spell: the sentence the learner missed it in
 		const sentence = r.sentence_id ? await database('il_sentences_v').select('text').where('id', r.sentence_id).first() : null;
@@ -301,10 +306,10 @@ export function registerReviewRoutes(router: any, context: any) {
 	const cardWhere = (kind: Kind, id: string, userId: string) => ({ user_id: userId, kind, ref_id: id });
 
 	/** The cards due now, per kind, oldest first */
-	const due = async (userId: string) => {
+	const due = async (userId: string, kinds: readonly Kind[] = KINDS) => {
 		const live = (kinds: Kind[], limit: number) => database('review_cards').where('user_id', userId).whereIn('kind', kinds)
 			.where('due', '<=', database.fn.now()).whereNull('suspended_at').orderBy('due').limit(limit);
-		const entries = await Promise.all(KINDS.map(async (k) => [k, await withContent(k, await live([k], CAP[k] + 20))] as const));
+		const entries = await Promise.all(kinds.map(async (k) => [k, await withContent(k, await live([k], CAP[k] + 20))] as const));
 		return Object.fromEntries(entries) as Record<Kind, any[]>;
 	};
 
@@ -322,10 +327,12 @@ export function registerReviewRoutes(router: any, context: any) {
 		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 		const size = Math.max(1, Math.min(60, Number(req.query?.size) || 25));
 		const lang = clean(req.query?.lang, 8) || 'vi';
-		const by = await due(userId);
-		const total = KINDS.reduce((n, k) => n + by[k].length, 0);
+		const only = String(req.query?.kinds || '').split(',').filter((k): k is Kind => (KINDS as readonly string[]).includes(k));
+		const kinds: readonly Kind[] = only.length ? only : KINDS;
+		const by = await due(userId, kinds);
+		const total = kinds.reduce((n, k) => n + by[k].length, 0);
 		// Round-robin over the kinds, each within its cap, so a session mixes them (never many of one kind in a row)
-		const queues = KINDS.map((k) => by[k].slice(0, CAP[k]).map((r) => ({ k, r })));
+		const queues = kinds.map((k) => by[k].slice(0, CAP[k]).map((r) => ({ k, r })));
 		const picked: { k: Kind; r: any }[] = [];
 		while (picked.length < size && queues.some((q) => q.length)) for (const q of queues) { const x = q.shift(); if (x && picked.length < size) picked.push(x); }
 		// One scan of the transcripts for every phrase the session needs from other videos
@@ -443,7 +450,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		let reveal: Record<string, unknown> = {};
 		if (kind === 'word') {
 			const found = await meaningFor(database, r.word, clean(req.body?.lang, 8) || 'vi');
-			reveal = { shown: r.shown, meaning: found?.meaning || r.meaning, ipa: cleanIpa(r.ipa) || (await fromDict(r.word, clean(req.body?.lang, 8) || 'vi')).ipa, answers: [r.shown, found?.short, r.meaning ? shorten(String(r.meaning)) : null].filter(Boolean) };
+			reveal = { shown: r.shown, meaning: ((clean(req.body?.lang, 8) || 'vi').startsWith('vi') && r.meaning) || found?.meaning || r.meaning, ipa: cleanIpa(r.ipa) || (await fromDict(r.word, clean(req.body?.lang, 8) || 'vi')).ipa, answers: [r.shown, found?.short, r.meaning ? shorten(String(r.meaning)) : null].filter(Boolean) };
 		}
 		else if (kind === 'form' || kind === 'clip') {
 			// a picked answer never loaded the clip
@@ -499,7 +506,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		const spotOf = (it: any) => {
 			const kind = String(it?.kind);
 			const s = sentences.find((x: any) => x.n === Number(it?.sentence_n));
-			if (!s || !['word', 'pattern', 'pair', 'spell'].includes(kind)) return null;
+			// Only words are kept (they come back in the Level session); a sound, pair or spelling miss is trained by the session's skills
+			if (!s || kind !== 'word') return null;
 			const text = clean(it?.text, 80).trim();
 			const own = { sentence_id: s.id, video_id: lessonRow?.video_id ?? null, start_ms: s.start_ms, end_ms: s.end_ms };
 			if (kind === 'word') {

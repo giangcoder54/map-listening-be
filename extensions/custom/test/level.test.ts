@@ -11,12 +11,13 @@ import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { DEFAULT_LEVEL_RULES, barOf, recordAnswers, skillPercent, step } from '../src/lib/level/ability';
 import { planSession, weekStartOf } from '../src/lib/level/planner';
+import { nextReach, openedStep, reachOf, reachWeight } from '../src/lib/level/reach';
 import { levelNotices } from '../src/lib/level/levelNotices';
 import { recordRoom } from '../src/lib/rooms/coopEvidence';
 import { keepWord, pickWords } from '../src/lib/level/levelWords';
 import { gapOf, questionsOf } from '../src/lib/level/levelQuestions';
 import { intensiveAnswers } from '../src/lib/evidence';
-import { extraSession, finishSession, getSession, saveAnswer, saveStage, today } from '../src/lib/level/levelSession';
+import { buySession, extraSession, finishSession, getSession, saveAnswer, saveStage, today } from '../src/lib/level/levelSession';
 import { buyOffer, moveDown, placementOffer, rankWindows, saveTestAnswer, skipTest, startTest, submitTest, testInfo } from '../src/lib/level/levelTest';
 
 const PNPM = '/directus/node_modules/.pnpm';
@@ -35,9 +36,31 @@ test('θ: a hard item right moves more than an easy one, wrong goes down', () =>
 	assert.equal(weekStartOf(new Date('2026-12-13T10:00:00Z')), '2026-12-07');
 });
 
+test('reach: one step of one dimension at a time', () => {
+	const r = DEFAULT_LEVEL_RULES;
+	const at = (day: number) => `2026-12-${String(day).padStart(2, '0')}T00:00:00.000Z`;
+	/** a level 4 session of 10 answers on the opened steps (150 words a minute, 10 seconds) */
+	const session = (day: number, right: number) => ({ finishedAt: at(day), answers: Array.from({ length: 10 }, (_, i) => ({ wpm: 150, seconds: 10, passage: `p${i}`, right: i < right })) });
+	const start = reachOf(null);
+	assert.equal(nextReach([session(1, 9)], 4, start, r), start, 'too few answers');
+	const longer = nextReach([session(2, 9), session(1, 9)], 4, start, r);
+	assert.deepEqual([longer.length.offset, longer.speed.offset], [1, 0], 'length first; speed is held for 3 sessions');
+	const faster = nextReach([session(3, 9), session(2, 9), session(1, 9)], 4, { ...start, length: { offset: 1, at: at(9) } }, r);
+	assert.deepEqual([faster.length.offset, faster.speed.offset], [1, 1]);
+	const back = nextReach([session(12, 4), session(11, 5)], 4, { ...start, length: { offset: 0, at: at(1) } }, r);
+	assert.equal(openedStep('length', 4, back), 0, 'two poor sessions close a step');
+	assert.ok(reachWeight({ wpm: 200, seconds: 10 }, 4, start, r) < reachWeight({ wpm: 150, seconds: 10 }, 4, start, r));
+});
+
+// Friday to Sunday plan no ordinary session: the tests that need one run as the Thursday of the week
+const onWeekday = () => {
+	if ((new Date(Date.now() + 7 * 3_600_000).getUTCDay() + 6) % 7 >= 4) mock.timers.enable({ apis: ['Date'], now: Date.parse(`${weekStartOf()}T05:00:00Z`) + 3 * 86_400_000 });
+};
+
 test('index, record, plan', async () => {
 	const trx = await db.transaction();
 	try {
+		onWeekday();
 		const again = (await trx.raw('SELECT learn_index_sync() AS r')).rows[0].r;
 		assert.equal(again.added, 0, 'a second sync adds nothing');
 
@@ -49,8 +72,11 @@ test('index, record, plan', async () => {
 
 		const item = await trx('learn_items').where({ source: 'clip', active: true, family: 'D2' }).first();
 		const answer = { item: { source: 'clip' as const, sourceId: item.source_id }, right: true };
-		assert.deepEqual(await recordAnswers(trx, user.id, [answer]), { counted: 1, seen: 1 });
-		assert.deepEqual(await recordAnswers(trx, user.id, [answer]), { counted: 0, seen: 1 }, 'the same item again does not count');
+		const once = await recordAnswers(trx, user.id, [answer]);
+		assert.deepEqual([once.counted, once.seen], [1, 1]);
+		assert.equal(once.moves[0]?.family, 'D2', 'the skill it moved');
+		const twice = await recordAnswers(trx, user.id, [answer]);
+		assert.deepEqual([twice.counted, twice.seen, twice.moves], [0, 1, []], 'the same item again does not count');
 		assert.ok((await trx('learner_profile').where('user_id', user.id).first()).bar > 0);
 
 		const plan = await planSession(trx, user.id);
@@ -80,6 +106,9 @@ test('index, record, plan', async () => {
 		console.log('end', { gems: end.gems, skill: end.skill, bar: end.bar, heard: !!end.heard });
 		assert.deepEqual(await finishSession(trx, user.id, page.id, 'vi-VN'), end, 'finishing twice pays once');
 
+		// the test below runs on the real clock: its time limit is counted from the database's now
+		mock.timers.reset();
+
 		// The weekly test, with items made test items for this transaction only
 		await trx.raw(`UPDATE learn_items SET state = 'test' WHERE id IN (
 			SELECT i.id FROM learn_items i WHERE i.source = 'el_question' AND i.level BETWEEN 4 AND 6 AND i.family IN ('M3', 'D2', 'D6') AND NOT EXISTS (SELECT 1 FROM learn_item_seen s WHERE s.item_id = i.id) LIMIT 40)`);
@@ -102,6 +131,7 @@ test('index, record, plan', async () => {
 		const il = await trx('il_attempts as a').join('il_results as r', 'r.attempt_id', 'a.id').first('a.id', 'a.lesson_id');
 		if (il) console.log('intensive attempt gives', (await intensiveAnswers(trx, il.id, il.lesson_id)).length, 'places');
 	} finally {
+		mock.timers.reset();
 		await trx.rollback();
 	}
 });
@@ -109,6 +139,7 @@ test('index, record, plan', async () => {
 test('extra session, skip a level, move down, buy a missed test, ranking', async () => {
 	const trx = await db.transaction();
 	try {
+		onWeekday();
 		const user = await trx('directus_users').first('id');
 		const u = user.id;
 		for (const t of ['learner_skill', 'learn_item_seen', 'plan_weeks', 'test_attempts', 'level_history']) await trx(t).where('user_id', u).delete();
@@ -181,6 +212,7 @@ test('extra session, skip a level, move down, buy a missed test, ranking', async
 		assert.equal(shut.locked, true);
 		assert.equal(shut.session, null);
 	} finally {
+		mock.timers.reset();
 		await trx.rollback();
 	}
 });
@@ -312,50 +344,63 @@ test('minimal pairs: two words side by side, the answer is one of them', async (
 	}
 });
 
-test('review: a missed question comes back as another clip of its skill, and takes 2 right days to leave', async () => {
+test('the week: a missed day is bought once and pays nothing, Friday reviews, the weekend rests, Monday clears', async () => {
 	const trx = await db.transaction();
+	const monday = Date.parse(`${weekStartOf()}T05:00:00Z`);
+	const go = (day: number) => { mock.timers.reset(); mock.timers.enable({ apis: ['Date'], now: monday + day * 86_400_000 }); };
 	try {
-		const user = (await trx('directus_users').first('id')).id;
-		for (const t of ['learn_item_seen', 'plan_sessions', 'plan_weeks']) await trx(t).where('user_id', user).delete();
-		await trx.raw('INSERT INTO learner_profile (user_id, level) VALUES (?, 4) ON CONFLICT (user_id) DO UPDATE SET level = 4, minutes = 20', [user]);
-		const missed = await trx('learn_items').where({ source: 'clip', active: true, state: 'practice', family: 'D2', level: 4 }).first();
-		await recordAnswers(trx, user, [{ item: { source: 'clip', sourceId: missed.source_id }, right: false }]);
-		const row = () => trx('learn_item_seen').where({ user_id: user, item_id: missed.id }).first();
-		assert.equal((await row()).owed, 2);
-		const yesterday = () => trx('learn_item_seen').where('user_id', user).update({ owed_at: trx.raw(`now() - interval '1 day'`) });
-		await yesterday();
-
-		/** a new session; returns the review question shown, answered as asked */
-		const review = async (right: boolean) => {
-			await trx('plan_sessions').where('user_id', user).delete();
-			const plan: any = await planSession(trx, user);
-			const stage = plan.session.stages.find((s: any) => s.key === 'review');
-			if (!stage) return null;
-			const shown = stage.items[0];
-			const page = await getSession(trx, user, plan.session.id, 'vi-VN');
-			const q = page.stages.flatMap((s) => s.questions).find((x) => x.id === shown)!;
-			await saveAnswer(trx, user, page.id, { question_id: q.id, option_id: right ? q.answer_id : 'none', typed: right ? q.typed?.answer : '', listens: 1 });
-			return { shown, of: stage.of[shown], family: (await trx('learn_items').where('id', shown).first()).family };
+		const u = (await trx('directus_users').first('id')).id;
+		for (const t of ['learner_skill', 'learn_item_seen', 'plan_weeks', 'test_attempts']) await trx(t).where('user_id', u).delete();
+		await trx.raw('INSERT INTO learner_profile (user_id, level) VALUES (?, 4) ON CONFLICT (user_id) DO UPDATE SET level = 4, minutes = 20', [u]);
+		await trx.raw('INSERT INTO user_xp (user_id, coins) VALUES (?, 100) ON CONFLICT (user_id) DO UPDATE SET coins = 100', [u]);
+		await trx.raw(`UPDATE growth_settings SET level_rules = COALESCE(level_rules, '{}'::jsonb) || '{"lock_skipped_test": 0}'`);
+		const coins = async () => Number((await trx('user_xp').where('user_id', u).first('coins')).coins);
+		const dayOf = (i: number) => new Date(monday + i * 86_400_000).toISOString().slice(0, 10);
+		const finishAll = async (id: string) => {
+			const page = await getSession(trx, u, id, 'vi-VN');
+			for (const [i, s] of page.stages.entries()) {
+				for (const q of s.questions) await saveAnswer(trx, u, id, { question_id: q.id, option_id: q.answer_id, typed: q.typed?.answer, listens: 1 });
+				await saveStage(trx, u, id, i);
+			}
+			return finishSession(trx, u, id, 'vi-VN');
 		};
 
-		const first = (await review(false))!;
-		assert.notEqual(first.shown, missed.id, 'another clip');
-		assert.equal(first.of, missed.id);
-		assert.equal(first.family, 'D2');
-		assert.equal((await row()).owed, 2, 'wrong starts again');
-		assert.equal((await trx('learn_item_seen').where({ user_id: user, item_id: first.shown }).first()).owed, 0, 'the stand-in owes nothing');
-		assert.equal(await review(true), null, 'not twice in a day');
+		go(0);
+		const mon = (await today(trx, u, 'vi-VN') as any).session.id;
+		go(1);
+		const tue: any = await today(trx, u, 'vi-VN');
+		assert.notEqual(tue.session.id, mon, 'a new day, a new session');
+		assert.deepEqual([tue.week[0].state, tue.week[0].price], ['missed', 10]);
 
-		await yesterday();
-		const second = (await review(true))!;
-		assert.notEqual(second.shown, first.shown);
-		assert.equal((await row()).owed, 1);
-		await yesterday();
-		await review(true);
-		assert.equal((await row()).owed, 0);
-		await yesterday();
-		assert.equal(await review(true), null, 'paid off');
+		assert.equal((await buySession(trx, u, dayOf(0))).id, mon, 'Monday comes back as it was');
+		assert.equal(await coins(), 90);
+		assert.equal((await buySession(trx, u, dayOf(0))).id, mon);
+		assert.equal(await coins(), 90, 'paid once');
+		assert.equal((await today(trx, u, 'vi-VN') as any).session.id, mon, 'the bought one first');
+		await finishAll(mon);
+		assert.equal(await coins(), 90, 'a bought session pays nothing');
+		assert.equal((await today(trx, u, 'vi-VN') as any).session.id, tue.session.id, 'then today, as it was left');
+		await finishAll(tue.session.id);
+		await assert.rejects(buySession(trx, u, dayOf(0)), /NOT_FOR_SALE/);
+		await assert.rejects(buySession(trx, u, dayOf(3)), /NOT_FOR_SALE/);
+
+		go(4);
+		const fri: any = await today(trx, u, 'vi-VN');
+		assert.equal(fri.session.review, true, 'Friday is the review');
+		assert.ok(!fri.session.stages.some((s: any) => s.kind === 'main'));
+		await finishAll(fri.session.id);
+
+		go(5);
+		const sat: any = await today(trx, u, 'vi-VN');
+		assert.deepEqual([sat.session, sat.rest], [null, true]);
+		assert.equal(sat.week[2].state, 'missed', 'Wednesday can still be bought');
+
+		go(7);
+		const next: any = await today(trx, u, 'vi-VN');
+		assert.ok(next.week.every((d: any) => d.state !== 'missed'), 'a new week');
+		await assert.rejects(buySession(trx, u, dayOf(2)), /NOT_FOR_SALE/);
 	} finally {
+		mock.timers.reset();
 		await trx.rollback();
 	}
 });

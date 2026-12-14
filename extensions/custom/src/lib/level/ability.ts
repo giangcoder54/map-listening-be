@@ -3,13 +3,16 @@
  *
  *   P(right) = 1 / (1 + e^-(θ - b))      b = the item's difficulty
  *   θ ← θ + K × (result - P)             K = k0 / (1 + k_decay × n), × k_test in a test
- *   b ← b - b_step × (result - P)
+ *   b ← b - k × (result - P)            k shrinks with the item's answers (fit.ts nextB); b_step when fit_item_on = 0
  *   shown to the learner: P(right) on an item of the NEXT level
  *
  * recordAnswers() is the one door every source writes through. Only a NEW place counts: first time this
  * learner meets the item, no slow play, no hint, no answer seen. Meeting it again only updates "heard on".
  * Numbers are data: growth_settings.level_rules.
  */
+import { nextB } from './fit';
+import { markMiss, settleFix } from './fixes';
+
 type Db = any;
 
 export type LevelRules = {
@@ -17,21 +20,44 @@ export type LevelRules = {
 	min_n: number; weak_below: number; strong_from: number
 	forget_after_days: number; forget_per_week: number; forget_max: number
 	bar_full_at: number; bar_cap: number
-	seen_days: number; stretch_share: number; sessions_per_day: number; stale_days: number
+	seen_days: number; stretch_share: number; 
 	gems_stage: number; gems_session: number; gems_test: number; gems_level_up: number
 	extra_price: number; retake_price: number; pass_total: number; pass_skill: number
 	/** 1: a skipped weekly test means no new lessons the week after. Off until the pages can offer the bought test */
 	lock_skipped_test: number
+	/** Miss causes (lib/level/causes.ts): the week's focus turns to a sound skill after cause_min "did not hear the
+	 *  words" misses on cause_days days within cause_window_days; the mix puts it first after cause_mix_min in cause_mix_days */
+	cause_min: number; cause_days: number; cause_window_days: number; cause_mix_min: number; cause_mix_days: number
+	/** Yesterday's misses (lib/level/fixes.ts): on/off, tries, days kept, at most this many a session of 20 / 25 / 30 minutes */
+	fix_on: number; fix_tries: number; fix_expire_days: number; fix_max_20: number; fix_max_25: number; fix_max_30: number
+	/** Questions that fit (lib/level/fit.ts): on/off (off = the old 80% own level / 20% one up), the chance of a right
+	 *  answer aimed at (easier after two hard sessions, harder after two easy ones), how sharp the aim is, a favourite
+	 *  topic's weight, and how many levels under / over the learner's a question may be */
+	fit_on: number; fit_target: number; fit_target_easy: number; fit_target_hard: number; fit_width: number; fit_topic_boost: number
+	fit_down: number; fit_up: number
+	/** Each question's own difficulty: on/off (off = b_step), first step, answers that halve it, answers before it is
+	 *  trusted for picking, how far from its level's it may go */
+	fit_item_on: number; fit_item_k0: number; fit_item_half: number; fit_item_trust: number; fit_item_cap: number
+	/** Speed and length of audio (lib/level/reach.ts): on/off, the right share that opens / closes a step, the answers and
+	 *  passages needed, sessions a speed step is held, and the weight of a question over / at the top of an opened step */
+	reach_on: number; reach_up: number; reach_down: number; reach_min_answers: number; reach_min_passages: number
+	reach_hold_speed: number; reach_over_weight: number; reach_top_boost: number
 };
 export const DEFAULT_LEVEL_RULES: LevelRules = {
 	k0: 0.4, k_decay: 0.05, k_test: 1.5, b_step: 0.02,
 	min_n: 8, weak_below: 60, strong_from: 80,
 	forget_after_days: 21, forget_per_week: 0.1, forget_max: 0.5,
 	bar_full_at: 80, bar_cap: 95,
-	seen_days: 30, stretch_share: 0.2, sessions_per_day: 2, stale_days: 3,
+	seen_days: 30, stretch_share: 0.2, 
 	gems_stage: 3, gems_session: 5, gems_test: 30, gems_level_up: 100,
 	extra_price: 10, retake_price: 50, pass_total: 80, pass_skill: 70,
 	lock_skipped_test: 0,
+	cause_min: 3, cause_days: 2, cause_window_days: 14, cause_mix_min: 2, cause_mix_days: 7,
+	fix_on: 1, fix_tries: 3, fix_expire_days: 14, fix_max_20: 3, fix_max_25: 4, fix_max_30: 5,
+	fit_on: 1, fit_target: 0.72, fit_target_easy: 0.8, fit_target_hard: 0.62, fit_width: 0.12, fit_topic_boost: 2, fit_down: 2, fit_up: 1,
+	fit_item_on: 1, fit_item_k0: 0.3, fit_item_half: 10, fit_item_trust: 10, fit_item_cap: 1,
+	reach_on: 1, reach_up: 0.8, reach_down: 0.6, reach_min_answers: 20, reach_min_passages: 4,
+	reach_hold_speed: 3, reach_over_weight: 0.05, reach_top_boost: 1.5,
 };
 export const levelRulesOf = (raw: unknown): LevelRules => {
 	let o: any = raw;
@@ -114,39 +140,28 @@ export type Answer = {
 	right: boolean
 	/** Slow play, a hint, a second try, a review: heard, but not counted */
 	assisted?: boolean
-	/** A review answer: the missed place (learn_items.id) it pays off, itself or the one this clip stands in for */
-	repays?: string
+	/** A stand-in for yesterday's miss (lib/level/fixes.ts): the missed question's id. Its own miss is not a new one to fix */
+	fixes?: string
 };
 
-/** A missed place leaves review after this many right answers, each on a different day */
-export const REVIEW_PASSES = 2;
-
-/**
- * What review still owes. A miss outside review owes REVIEW_PASSES. A review answer counts for the place it
- * pays off only, so a stand-in clip never gets a debt of its own: right pays one, wrong starts again.
- * Right again outside review pays one too, when it is a later day.
- */
-async function countOwed(db: Db, userId: string, itemId: string, a: Answer) {
-	const row = db('learn_item_seen').where({ user_id: userId, item_id: a.repays ?? itemId });
-	if (!a.right) return row.update({ owed: REVIEW_PASSES, owed_at: db.fn.now() });
-	row.where('owed', '>', 0);
-	if (!a.repays) row.whereRaw(`(owed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date < (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`);
-	return row.update({ owed: db.raw('owed - 1'), owed_at: db.fn.now() });
-}
-
 /** The one writing of results into the learner's skills. Returns how many places counted. */
-export async function recordAnswers(db: Db, userId: string, answers: Answer[], opts: { test?: boolean } = {}): Promise<{ counted: number; seen: number }> {
-	if (!userId || !answers.length) return { counted: 0, seen: 0 };
+/** A skill's percent before and after one call of recordAnswers (only the ones that changed), for "Nối âm 62% → 65%" */
+export type SkillMove = { family: string; before: number; after: number };
+
+export async function recordAnswers(db: Db, userId: string, answers: Answer[], opts: { test?: boolean } = {}): Promise<{ counted: number; seen: number; moves: SkillMove[] }> {
+	if (!userId || !answers.length) return { counted: 0, seen: 0, moves: [] };
 	const run = async (trx: Db) => {
 		// one writer per learner, so two lessons finishing together do not lose a place
 		await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`ability:${userId}`]);
 		const rules = await loadLevelRules(trx);
 		let counted = 0;
 		let seen = 0;
+		/** each family's theta before the first answer of this call, and after the last */
+		const thetas = new Map<string, { from: number; to: number }>();
 		for (const a of answers) {
 			let item: any = null;
 			if (a.item) {
-				item = await trx('learn_items').where({ source: a.item.source, source_id: a.item.sourceId, source_key: a.item.key ?? '' }).forUpdate().first('id', 'passage_id', 'family', 'b', 'state');
+				item = await trx('learn_items').where({ source: a.item.source, source_id: a.item.sourceId, source_key: a.item.key ?? '' }).forUpdate().first('id', 'passage_id', 'family', 'b', 'state', 'level', 'uses');
 				if (!item) continue; // not indexed yet (just written), or a skill with no family
 			}
 			let fresh = true;
@@ -158,7 +173,6 @@ export async function recordAnswers(db: Db, userId: string, answers: Answer[], o
 					RETURNING (xmax = 0) AS fresh`, [userId, item.id, item.passage_id, a.right, !!opts.test]);
 				fresh = !!rows.rows[0]?.fresh;
 				seen++;
-				if (!opts.test) await countOwed(trx, userId, item.id, a);
 			}
 			const family: string | null = item?.family ?? a.family ?? null;
 			if (!fresh || a.assisted || !family || family === 'M2') continue;
@@ -169,11 +183,17 @@ export async function recordAnswers(db: Db, userId: string, answers: Answer[], o
 			const n = Number(row?.n) || 0;
 			const b = item ? Number(item.b) : bOfLevel(a.level ?? own);
 			const next = step(theta, n, b, a.right, !!opts.test, rules);
+			thetas.set(family, { from: thetas.get(family)?.from ?? theta, to: next.theta });
 			await trx.raw(`
 				INSERT INTO learner_skill (user_id, family, theta, n) VALUES (?, ?, ?, 1)
 				ON CONFLICT (user_id, family) DO UPDATE SET theta = EXCLUDED.theta, n = learner_skill.n + 1, last_at = now()`, [userId, family, next.theta]);
 			if (item) {
-				await trx('learn_items').where('id', item.id).update({ b: next.b, uses: trx.raw('uses + 1'), correct: trx.raw('correct + ?', [a.right ? 1 : 0]) });
+				// the question's own difficulty moves too: by a step that shrinks as it gets answers (fit.ts nextB)
+				const b = rules.fit_item_on ? nextB(item, theta, a.right, rules) : next.b;
+				await trx('learn_items').where('id', item.id).update({ b, uses: trx.raw('uses + 1'), correct: trx.raw('correct + ?', [a.right ? 1 : 0]) });
+				// yesterday's misses: a first miss is one to fix; a stand-in settles the miss it stands in for
+				if (a.fixes) await settleFix(trx, userId, a.fixes, a.right);
+				else if (!a.right) await markMiss(trx, userId, item.id, family, rules);
 			}
 			counted++;
 		}
@@ -181,7 +201,10 @@ export async function recordAnswers(db: Db, userId: string, answers: Answer[], o
 			await trx.raw('INSERT INTO learner_profile (user_id) VALUES (?) ON CONFLICT (user_id) DO NOTHING', [userId]);
 			await updateBar(trx, userId, rules);
 		}
-		return { counted, seen };
+		// Percents are read against the learner's own level (a learner with no level yet: none to show)
+		const level = Number((await trx('learner_profile').where('user_id', userId).first('level'))?.level) || 0;
+		const moves = level ? [...thetas.entries()].map(([family, t]) => ({ family, before: skillPercent(t.from, level), after: skillPercent(t.to, level) })).filter((m) => m.before !== m.after) : [];
+		return { counted, seen, moves };
 	};
 	return typeof db.commit === 'function' ? run(db) : db.transaction(run);
 }

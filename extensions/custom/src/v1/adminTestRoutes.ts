@@ -10,6 +10,7 @@
  *   POST   /admin/test-questions               add (pool test: starts as draft; pool practice: live)
  *   PUT    /admin/test-questions/:id           edit
  *   PUT    /admin/test-questions/:id/status    { status: draft | test | retired; practice questions: practice | retired }
+ *   PUT    /admin/test-questions/:id/cover     { cover } hide the picture while it plays (answer shown on screen)
  *   DELETE /admin/test-questions/:id           delete one nobody has met (409 otherwise: reject it instead)
  *
  *   GET    /admin/level-issues                 problems learners reported in daily sessions ?status=new|done
@@ -59,7 +60,7 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		.join('learn_items as i', function (this: any) { this.on('i.source_id', 'q.id').andOnVal('i.source', 'test_question'); })
 		.join('source_videos as sv', 'sv.id', 'q.source_video_id')
 		.join('learn_passages as p', 'p.id', 'i.passage_id');
-	const COLUMNS = ['p.pool', 'q.id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'q.heard', 'q.start_ms', 'q.end_ms', 'q.batch', 'i.family', 'i.format', 'i.level', 'i.state', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.has_burned_subs'];
+	const COLUMNS = ['p.pool', 'q.id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'q.heard', 'q.start_ms', 'q.end_ms', 'q.batch', 'i.family', 'i.format', 'i.level', 'i.state', 'i.cover_video', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.has_burned_subs'];
 
 	router.get('/admin/test-questions', staff(async (req: any, res: any) => {
 		const page = Math.max(1, Number(req.query.page) || 1);
@@ -182,6 +183,13 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		if (!pool) return missing(res);
 		if (pool === 'practice' ? !['practice', 'retired'].includes(status) : status === 'practice') return bad(res, 'Câu luyện và câu test không đổi qua lại được');
 		const n = await database('learn_items').where({ source: 'test_question', source_id: id }).update({ state: status, active: true, date_updated: database.fn.now() });
+		return n ? res.json({ success: true }) : missing(res);
+	}));
+
+	router.put('/admin/test-questions/:id/cover', staff(async (req: any, res: any) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		const n = await database('learn_items').where({ source: 'test_question', source_id: id }).update({ cover_video: req.body?.cover === true, date_updated: database.fn.now() });
 		return n ? res.json({ success: true }) : missing(res);
 	}));
 

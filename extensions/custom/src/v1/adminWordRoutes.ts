@@ -88,13 +88,17 @@ export function registerAdminWordRoutes(router: any, context: any) {
 			if (r.lang === BASE) { s.short = r.short; s.meaning = r.meaning; s.example_tr = r.example_tr || ''; }
 			if (r.lang === OTHER) s.en = r.short;
 		}
-		const at: any[] = await database('lex_occurrences').where('entry_id', e.id).whereIn('owner_type', ['el_lesson', 'word']).whereNotNull('sense_id').select('id').orderBy('id').limit(20);
+		const at: any[] = await database('lex_occurrences').where('entry_id', e.id).whereIn('owner_type', ['el_lesson', 'word']).whereNotNull('sense_id').select('id', 'owner_type', 'source_video_id', 'start_ms', 'end_ms', 'line_text', 'line_tr').orderBy('id').limit(20);
 		const ids = at.map((o) => o.id);
 		const asked = await wordQuestions(database, ids, BASE);
 		const notes: any[] = await database('lex_notes').whereIn('occurrence_id', ids).whereIn('lang', [BASE, OTHER]);
+		const videos = new Map<string, string>((await database('source_videos').whereIn('id', at.map((o) => o.source_video_id).filter(Boolean)).select('id', 'youtube_video_id')).map((v: any) => [v.id, v.youtube_video_id]));
+		// A word outside the lessons can be given a real clip to be heard in (seconds in the form)
+		const clipOf = (id: string) => { const o = at.find((x) => x.id === id); return o?.owner_type === 'word' ? { video: videos.get(o.source_video_id) ?? '', start: o.source_video_id ? o.start_ms / 1000 : '', end: o.source_video_id ? o.end_ms / 1000 : '', text: o.line_text || '', tr: o.line_tr || '' } : null; };
 		const places = ids.filter((id) => asked.has(id)).map((id) => {
 			const of = (lang: string) => notes.find((n) => n.occurrence_id === id && n.lang === lang);
-			return { id, sentence: asked.get(id)!.line, note: of(BASE)?.note || '', usage: usageText(of(BASE)?.usage), note_en: of(OTHER)?.note || '', usage_en: usageText(of(OTHER)?.usage),
+			return { id, clip: clipOf(id), sentence: asked.get(id)!.line, note: of(BASE)?.note || '', usage: usageText(of(BASE)?.usage), note_en: of(OTHER)?.note || '', usage_en: usageText(of(OTHER)?.usage),
+				mark: of(BASE)?.mark || '', mark_en: of(OTHER)?.mark || '',
 				pair: of(BASE)?.pair?.en || of(OTHER)?.pair?.en || '', pair_wrong: (of(BASE)?.pair?.wrong || of(OTHER)?.pair?.wrong || []).join(', '), pair_tr: of(BASE)?.pair?.tr || '', pair_tr_en: of(OTHER)?.pair?.tr || '' };
 		});
 		return res.json({ success: true, data: { id: e.id, word: e.lemma, level: e.cefr, ipa: e.ipa_us, senses: [...senses.values()], places } });
@@ -153,12 +157,24 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const places: any[] = Array.isArray(b.places) ? b.places : [];
 		if (places.some((p) => badPair(pairOf(p.pair, p.pair_wrong, '')))) return bad(res, 'Điền chữ còn thiếu: đặt chữ cần điền trong ngoặc vuông, ví dụ [meet] a deadline, và nhập ít nhất một chữ sai khác chữ đúng');
 		const mine = new Set<string>((await database('lex_occurrences').where('entry_id', e.id).select('id')).map((o: any) => o.id));
+		/** youtube id → library video, for the clips typed in the form */
+		const clips = places.filter((p) => p.clip && mine.has(p.id));
+		const library = new Map<string, string>((await database('source_videos').whereIn('youtube_video_id', clips.map((p) => text(p.clip.video, 20)).filter(Boolean)).select('id', 'youtube_video_id')).map((v: any) => [v.youtube_video_id, v.id]));
+		for (const { clip } of clips) {
+			if (!text(clip.video, 20)) continue;
+			if (!library.has(text(clip.video, 20))) return bad(res, 'Video này chưa có trong kho video');
+			if (!(Number(clip.end) > Number(clip.start) && Number(clip.start) >= 0) || !text(clip.text, 300)) return bad(res, 'Clip cần giây bắt đầu, giây kết thúc và câu được nói');
+		}
 		await database.transaction(async (trx: any) => {
+			for (const { id, clip } of clips) {
+				const video = library.get(text(clip.video, 20)) ?? null;
+				await trx('lex_occurrences').where({ id, owner_type: 'word' }).update({ source_video_id: video, start_ms: video ? Math.round(Number(clip.start) * 1000) : null, end_ms: video ? Math.round(Number(clip.end) * 1000) : null, line_text: video ? text(clip.text, 300) : null, line_tr: video ? text(clip.tr, 300) || null : null });
+			}
 			for (const p of places) {
 				if (!mine.has(p.id)) continue;
-				for (const [lang, note, usage, pair] of [[BASE, text(p.note, 400), usageOf(p.usage), pairOf(p.pair, p.pair_wrong, p.pair_tr)], [OTHER, text(p.note_en, 400), usageOf(p.usage_en), pairOf(p.pair, p.pair_wrong, p.pair_tr_en)]] as const) {
+				for (const [lang, note, usage, pair, mark] of [[BASE, text(p.note, 400), usageOf(p.usage), pairOf(p.pair, p.pair_wrong, p.pair_tr), text(p.mark, 120)], [OTHER, text(p.note_en, 400), usageOf(p.usage_en), pairOf(p.pair, p.pair_wrong, p.pair_tr_en), text(p.mark_en, 120)]] as const) {
 					await trx('lex_notes').where({ occurrence_id: p.id, lang }).delete();
-					if (note || usage.length || pair) await trx('lex_notes').insert({ occurrence_id: p.id, lang, note: note || null, usage: JSON.stringify(usage), pair: pair && JSON.stringify(pair) });
+					if (note || usage.length || pair || mark) await trx('lex_notes').insert({ occurrence_id: p.id, lang, note: note || null, usage: JSON.stringify(usage), pair: pair && JSON.stringify(pair), mark: mark || null });
 				}
 			}
 			if (gone.length) await trx('lex_senses').whereIn('id', gone).delete();

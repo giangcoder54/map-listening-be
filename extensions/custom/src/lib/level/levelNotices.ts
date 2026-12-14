@@ -9,7 +9,7 @@
  *   week_result      from Monday, last week's test result
  */
 import { notify } from '../notify';
-import { weekStartOf } from './planner';
+import { dayKind, weekStartOf } from './planner';
 import { testState } from './levelTest';
 import { vnDay } from '../days';
 
@@ -31,7 +31,7 @@ export async function levelNotices(db: any, userId: string, now = new Date()) {
 		const learning = await db('plan_weeks').where('user_id', userId).first('id');
 		const studied = learning && (await db('plan_sessions').where({ user_id: userId, status: 'finished' })
 			.whereRaw(`(finished_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date = ?`, [day]).first('id'));
-		if (learning && !studied) await notify(db, userId, 'study_reminder', `study:${day}`, {});
+		if (learning && !studied && dayKind(day)) await notify(db, userId, 'study_reminder', `study:${day}`, {});
 	}
 
 	const last = shift(week, -7);

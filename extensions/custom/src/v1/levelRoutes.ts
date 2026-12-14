@@ -3,13 +3,16 @@
  *
  *   GET  /level/today
  *   GET  /level/session/:id
- *   POST /level/session/:id/answer   { question_id, option_id, listens }
+ *   POST /level/session/:id/answer   { question_id, option_id, listens, slow }   again with { question_id, found }: a missed meaning question found at a replay step
  *   POST /level/session/:id/stage    { stage }
  *   POST /level/session/:id/finish
  *   POST /level/session/:id/feel     { feel: easy | ok | hard }
  *   POST /level/session/:id/issue    { question_id, issue, comment?, typed? }  report a problem
  *   POST /level/extra                one more session today, paid
+ *   POST /level/buy      { date }    the session of an earlier day of this week, paid
  *   POST /level/move-down            the learner agrees the level is too high
+ *   POST /level/found                { attempt_id, question_id, found }   an Extensive question missed, found at a replay step (1, 2; 3 = shown)
+ *   POST /level/il-labels            { attempt_id, items: [{ key, kind, skill? }] }   the labels on Intensive misses, as miss causes
  *   GET  /level/test                 POST /level/test/skip
  *   POST /level/test/start           POST /level/test/buy
  *   POST /level/test/:id/answer      { question_id, option_id, listens }
@@ -18,7 +21,8 @@
 import { UUID_RE } from '../lib/lessons';
 import { langOf } from '../lib/extensive';
 import { LevelError } from '../lib/level/levelQuestions';
-import { extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, today } from '../lib/level/levelSession';
+import { buySession, extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, today } from '../lib/level/levelSession';
+import { saveElFound, saveIlLabels } from '../lib/level/causes';
 import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/level/levelTest';
 
 export function registerLevelRoutes(router: any, context: any) {
@@ -50,6 +54,9 @@ export function registerLevelRoutes(router: any, context: any) {
 	router.post('/level/session/:id/issue', route('issue', (u, req) => reportQuestion(database, u, id(req), req.body || {})));
 
 	router.post('/level/extra', route('extra', (u) => extraSession(database, u)));
+	router.post('/level/buy', route('buy', (u, req) => buySession(database, u, req.body?.date)));
+	router.post('/level/found', route('found', (u, req) => saveElFound(database, u, req.body)));
+	router.post('/level/il-labels', route('il labels', (u, req) => saveIlLabels(database, u, req.body)));
 	router.post('/level/move-down', route('move down', (u) => moveDown(database, u)));
 	router.post('/level/test/skip', route('test skip', (u, _req, lang) => skipTest(database, u, lang)));
 	router.get('/level/test', route('test', (u) => testInfo(database, u)));

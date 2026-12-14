@@ -33,6 +33,7 @@ import { interestOf, rankAll, topicsParam } from '../lib/recommend';
 import { elGoes, sharedCards } from '../lib/lessonCards';
 import { applyEvidence } from '../lib/evidence';
 import { recordAnswers } from '../lib/level/ability';
+import { namedMoves } from '../lib/level/levelQuestions';
 
 const KEY_RE = /^[a-z0-9]{8}$/;
 
@@ -90,6 +91,19 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		// Started and not finished: the part the learner is on (1-based), for the "in progress" badge
 		in_progress: !r.done && r.open_part != null, part_at: !r.done && r.open_part != null ? Math.min(r.parts || 1, Number(r.open_part)) : null,
 	});
+
+	/**
+	 * A series: the lessons cut from the same video, in the video's order (this one included). Empty for a lesson that is
+	 * alone on its video. `drafts`: the editors' preview, where the other parts are usually drafts too.
+	 */
+	const seriesOf = async (l: { id: string; source_video_id: string }, userId: string | null, lang: string, drafts: boolean) => {
+		let sql = cardSql(userId, lang);
+		if (drafts) sql = sql.replace("WHERE l.status = 'published'", "WHERE l.status IN ('published', 'draft')");
+		const { rows } = await database.raw(`${sql} AND l.source_video_id = ? ORDER BY l.start_ms`, [l.source_video_id]);
+		if (rows.length < 2 || !rows.some((r: any) => r.id === l.id)) return [];
+		const acc = await accessOf(database, userId, 'el', logger, rows.map((r: any) => r.id));
+		return rows.map((r: any) => card(r, acc));
+	};
 
 	const weekSeconds = async (userId: string) => {
 		const r = await database.raw(`SELECT coalesce(sum(listened_s), 0)::int AS s, count(*)::int AS n FROM el_attempts
@@ -360,10 +374,13 @@ export function registerExtensiveRoutes(router: any, context: any) {
 
 		let xp = 0;
 		let gems = 0;
+		/** The skills this lesson moved: "Nối âm 62% → 65%" on the result */
+		let skills: any[] = [];
 		if (!result.again) {
 			// Level system: each question is a place of the shared index; a failure here never blocks finishing
-			await recordAnswers(database, userId, Object.entries(answers).map(([id, x]: [string, any]) => ({ item: { source: 'el_question' as const, sourceId: id }, right: !!x?.right, assisted: !!a.subs_used })))
-				.catch((e: any) => logger?.error?.(`[level] el answers: ${e?.message}`));
+			const rec = await recordAnswers(database, userId, Object.entries(answers).map(([id, x]: [string, any]) => ({ item: { source: 'el_question' as const, sourceId: id }, right: !!x?.right, assisted: !!a.subs_used })))
+				.catch((e: any) => { logger?.error?.(`[level] el answers: ${e?.message}`); return null; });
+			skills = await namedMoves(database, rec?.moves, reqLang(req)).catch(() => []);
 			const first = !(await database('el_attempts').where({ user_id: userId, lesson_id: a.lesson_id }).whereNotNull('finished_at').whereNot('id', a.id).first());
 			await addStudySeconds(database, userId, listened);
 			const won = await recordPractice(database, userId, {
@@ -387,13 +404,14 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			}
 		}
 
-		// Next: a lesson at the new Level not heard yet, same topic first
+		// Next: a lesson at the new Level not heard yet, same topic first. Parts of the same video are not here: they come
+		// with /after as the series
 		const level = result.after ?? a.level;
-		const { rows } = await database.raw(`SELECT * FROM (${cardSql(userId, reqLang(req))} AND l.id <> ? AND l.level BETWEEN ? AND ?) x
-			ORDER BY x.done, (x.topic IS NOT DISTINCT FROM ?) DESC, abs(x.level - ?), random() LIMIT 3`, [a.lesson_id, level - 1, level + 1, lesson.topic, level]);
+		const { rows } = await database.raw(`SELECT * FROM (${cardSql(userId, reqLang(req))} AND l.id <> ? AND l.source_video_id <> (SELECT source_video_id FROM el_lessons WHERE id = ?) AND l.level BETWEEN ? AND ?) x
+			ORDER BY x.done, (x.topic IS NOT DISTINCT FROM ?) DESC, abs(x.level - ?), random() LIMIT 3`, [a.lesson_id, a.lesson_id, level - 1, level + 1, lesson.topic, level]);
 		const acc = await accessOf(database, userId, 'el', logger, rows.map((r: any) => r.id));
 		const week = await weekSeconds(userId);
-		return res.json({ success: true, data: { right, total, self_rating: rating, move: result.move, level_before: result.before, level_after: result.after, xp, gems, week_s: week.s, next: rows.map((r: any) => card(r, acc)), missed } });
+		return res.json({ success: true, data: { right, total, self_rating: rating, move: result.move, level_before: result.before, level_after: result.after, xp, gems, skills, week_s: week.s, next: rows.map((r: any) => card(r, acc)), missed } });
 	}));
 
 	router.post('/extensive/lessons/:key/unlock', wrap('unlock', async (req, res) => {
@@ -443,8 +461,9 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		// Each line's translation in the learner's language (video_line_translations; a stale one stays hidden)
 		const subOf = await subsOfLines(database, range.map((c) => c.id), lang);
 		const exploreList: string[] = (l.explore || []).map((t: string, i: number) => pick(tr, `explore:${i}`, t)).filter(Boolean);
+		const series = await seriesOf(l, userId, lang, staff && !!req.query?.preview);
 		return res.json({ success: true, data: {
-			lang, summary: pick(tr, 'summary', l.summary), explore: exploreList,
+			lang, series, summary: pick(tr, 'summary', l.summary), explore: exploreList,
 			vocab: vocab.map((v: any) => {
 				const eg = v.at_start != null ? within(v.at_start, v.at_end ?? v.at_start + 1) : [];
 				return { id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, ipa: ipaMap.get(wordKey(v.term) || '') ?? null, meaning: pick(tr, `vocab:${v.n}`, v.meaning),
