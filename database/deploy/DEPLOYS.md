@@ -34,6 +34,13 @@ git log --oneline $(git tag -l 'prod-*' | sort | tail -1)..HEAD
 
 ## Log
 
+### 2026-12-15
+- Backend `b5f4629`, web `efe8e62` (both `refactor/phase-c`). Tags `prod-2026-12-15`. Checked at /version.json: pending none, not dirty, 73 migrations applied.
+- Migrations: 46 files in one transaction (`2027-01-23_diagnostic.sql` to `2027-03-06_lex_occurrence_line.sql`), by `ship.sh`.
+- Data: `content-sync.sql` (base `D:\backup-server\2026-12-14\db.dump`, 29 MB), `content-lexicon.sql`, `content-learn-tests.sql`, `content-word-meanings.sql`, `learn_index_sync()`. First deploy with the scripts of docs/deploy-process.md (deploy_check, fetch-dump, rehearse, ship). Counts after: el_lessons 245, test_questions 1336, question_lines 5022, lex_entries 8667, video_lines 36506, users 62 (as before).
+- Server backup before: `~/backup-before-2026-12-15-0900.dump`. The content step took about 1 minute on the server (about 14 minutes in Docker on the dev machine).
+- To do after: publish the listening test forms in /admin/library (they arrive as drafts). 17 tables are still `undecided` in tables.txt; `el_spare_questions` differs (local 703, server 682). Speed up content_sync (bulk writes) and stop it running the file twice itself.
+
 ### 2026-12-04
 - Backend `6c168b9`, web `7e4f70d` (both `feature/rule-flow`). Tags `prod-2026-12-04`. Checked at /version.json: pending none, not dirty.
 - Migrations: `2027-01-21_free_beta.sql`, `2027-01-22_schema_migrations.sql` (first run of migrate.sh: baseline up to 2027-01-20).
