@@ -12,15 +12,15 @@
  *   POST /extensive/vocab/:id/save            { saved } keep a word for review
  *   POST /extensive/answer                    { question_id, choice, attempt_id? } -> right, answer, the line
  *   POST /extensive/attempts/:id/event        { type: 'replay' | 'subs' }
- *   POST /extensive/attempts/:id/finish       { self_rating, listened_s } -> score, Level move, XP, next
+ *   POST /extensive/attempts/:id/finish       { listened_s } -> score, Level move, XP, next
  *   POST /extensive/intro-seen                the intro cards were read
  *   POST /extensive/lessons/:key/unlock       buy a premium lesson with Kim cương (kept for good)
  *
  * Guests can play free lessons; nothing is saved for them. A premium lesson needs Premium or Kim cương (lib/gems/contentUnlocks.ts).
  */
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
-import { linesOf, subsOfLines } from '../lib/lines';
-import { BASE_LANG, EL, RESUME_DAYS, SELF_RATINGS, isGood, langOf, levelRowOf, moveAfter, testedLevelOf, thumbOf, type SelfRating } from '../lib/extensive';
+import { linesOf, plainTr, subsOfLines } from '../lib/lines';
+import { BASE_LANG, EL, RESUME_DAYS, isGood, langOf, levelRowOf, moveAfter, testedLevelOf, thumbOf } from '../lib/extensive';
 import { UUID_RE } from '../lib/lessons';
 import { wordKey } from '../lib/dict';
 import { cleanIpa } from '../lib/meanings';
@@ -43,6 +43,21 @@ const sqlUuid = (id: string) => {
 	return id;
 };
 
+type Cue = { id: string; start: number; end: number; text: string };
+/** The lines that hold a question's answer, each with its translation: what the answer box lists. `own`: its rows of
+ *  question_lines; a question without any (not worked out yet) takes the lines its answer times touch.
+ *  `line` is the same as one piece, for app versions from before `lines` */
+export function answerIn(q: { answer_start: number | null; answer_end: number | null }, own: Cue[], all: Cue[], subs: Map<string, { text: string }>) {
+	const from = q.answer_start;
+	const to = q.answer_end ?? (from ?? 0) + 1;
+	const lines = (own.length ? own : from == null ? [] : all.filter((c) => c.end > from && c.start < to))
+		.map((c) => ({ start: c.start, end: c.end, text: c.text, tr: subs.get(c.id)?.text ? plainTr(subs.get(c.id)!.text) : null }));
+	return {
+		lines,
+		line: lines.length ? { start: Math.min(...lines.map((c) => c.start)), end: Math.max(...lines.map((c) => c.end)), text: lines.map((c) => c.text).join(' ') } : null,
+	};
+}
+
 export function registerExtensiveRoutes(router: any, context: any) {
 	const { database, logger } = context;
 	const wrap = (what: string, handler: (req: any, res: any) => Promise<any>) => async (req: any, res: any) => {
@@ -54,6 +69,9 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		}
 	};
 	const userOf = (req: any) => (req.accountability?.user as string | undefined) || null;
+	/** The lines that hold the answer of each of these questions (question_lines), in time order */
+	const ownLines = async (ids: string[]): Promise<(Cue & { qid: string })[]> => !ids.length ? [] : database('question_lines as k').join('video_lines as v', 'v.id', 'k.line_id')
+		.where('k.source', 'el_question').whereIn('k.source_id', ids).orderBy('v.start_ms').select('k.source_id as qid', 'v.id', 'v.start_ms as start', 'v.end_ms as end', 'v.text');
 	/** Learner text in another language (Vietnamese is in the base columns) */
 	const trOf = async (lessonId: string, lang: string) => {
 		if (lang === BASE_LANG) return null;
@@ -222,9 +240,11 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		]);
 		// The answer of each question (what POST /extensive/answer sends back) comes with the lesson, so the page shows right or
 		// wrong at once and saves the choice in the background. Only for a learner the lesson is open to (locked = no questions)
-		const answers = new Map(locked ? [] : await Promise.all(questions.map(async (x: any) => [x.id, {
-			answer: x.answer, explain: pickOr(tr, `q:${x.id}:explain`, x.explain), line: await answerLine({ ...x, source_video_id: l.source_video_id }),
-		}] as const)));
+		const own: (Cue & { qid: string })[] = locked ? [] : await ownLines(questions.map((x: any) => x.id));
+		const subs = locked ? new Map() : await subsOfLines(database, [...(lines as any[]), ...own].map((c) => c.id), lang);
+		const answers = new Map(locked ? [] : questions.map((x: any) => [x.id, {
+			answer: x.answer, explain: pickOr(tr, `q:${x.id}:explain`, x.explain), ...answerIn(x, own.filter((r) => r.qid === x.id), lines as any[], subs),
+		}] as const));
 		// Question text in the learner's language (keys q:<id>:prompt, q:<id>:o<i>), base text when missing
 		const q = (x: any) => ({
 			id: x.id, prompt: pickOr(tr, `q:${x.id}:prompt`, x.prompt),
@@ -295,7 +315,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		}
 		return res.json({ success: true, data: {
 			right, answer: q.answer, explain: pickOr(await trOf(q.lesson_id, reqLang(req)), `q:${id}:explain`, q.explain),
-			line: await answerLine(q),
+			...(await answerOf(q, reqLang(req))),
 		} });
 	}));
 
@@ -314,54 +334,54 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: null });
 	}));
 
-	/** The subtitle line(s) that hold a question's answer */
-	const answerLine = async (q: any) => {
-		const lines = q.answer_start != null ? await linesOf(database, q.source_video_id, q.answer_start, q.answer_end ?? q.answer_start + 1) : [];
-		return lines.length ? { start: Math.min(...lines.map((c) => c.start)), end: Math.max(...lines.map((c) => c.end)), text: lines.map((c) => c.text).join(' ') } : null;
+	/** The same for one question alone, its lines read here */
+	const answerOf = async (q: any, lang: string) => {
+		const own = await ownLines([q.id]);
+		const lines = !own.length && q.answer_start != null ? await linesOf(database, q.source_video_id, q.answer_start, q.answer_end ?? q.answer_start + 1) : [];
+		return answerIn(q, own, lines, await subsOfLines(database, [...own, ...lines].map((c) => c.id), lang));
 	};
 	/** The questions answered wrong in one go: the result lists them even after a reload */
-	const missedOf = async (answers: Record<string, any>, lessonId: string) => {
+	const missedOf = async (answers: Record<string, any>, lessonId: string, lang: string) => {
 		const ids = Object.keys(answers).filter((id) => !answers[id]?.right);
 		if (!ids.length) return [];
 		const rows = await database('el_questions as q').join('el_lessons as l', 'l.id', 'q.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 			.select('q.id', 'q.answer', 'q.answer_start', 'q.answer_end', 'l.source_video_id').where('q.lesson_id', lessonId).whereIn('q.id', ids);
-		return Promise.all(rows.map(async (q: any) => ({ question_id: q.id, answer: q.answer, line: await answerLine(q) })));
+		return Promise.all(rows.map(async (q: any) => ({ question_id: q.id, answer: q.answer, ...(await answerOf(q, lang)) })));
 	};
 
 	router.post('/extensive/attempts/:id/finish', wrap('finish', async (req, res) => {
 		const userId = userOf(req)!;
 		const a = await ownAttempt(req);
 		if (!a) return res.status(404).json({ success: false, message: 'Not found' });
-		const rating = (SELF_RATINGS as readonly string[]).includes(req.body?.self_rating) ? (req.body.self_rating as SelfRating) : null;
 		const lesson = await database('el_lessons').select('id', 'end_ms', 'start_ms', 'level', 'topic').where('id', a.lesson_id).first();
 		const maxS = Math.round((lesson.end_ms - lesson.start_ms) / 1000) * 3;
 		const listened = Math.max(0, Math.min(maxS, Math.round(Number(req.body?.listened_s) || 0)));
 		const answers = a.answers || {};
 		const right = Object.values(answers).filter((x: any) => x?.right).length;
 		const total = a.total || Object.keys(answers).length;
-		const missed = await missedOf(answers, a.lesson_id);
+		const missed = await missedOf(answers, a.lesson_id, reqLang(req));
 
 		// A redo counts the minutes only: no XP, no Level move
 		if (a.kind === 'redo' && !a.finished_at) {
 			// Only the request that closes the attempt counts it (a double click sends several)
-			const claimed = await database('el_attempts').where('id', a.id).whereNull('finished_at').update({ right_count: right, total, self_rating: rating, listened_s: listened, finished_at: database.fn.now(), move: 0 });
+			const claimed = await database('el_attempts').where('id', a.id).whereNull('finished_at').update({ right_count: right, total, listened_s: listened, finished_at: database.fn.now(), move: 0 });
 			if (claimed) {
 				await recordPractice(database, userId, { attempts: total, noTime: true });
 				await addStudySeconds(database, userId, listened);
 			}
 			const w = await weekSeconds(userId);
-			return res.json({ success: true, data: { right, total, self_rating: rating, move: 0, level_before: null, level_after: null, xp: 0, week_s: w.s, next: [], redo: true, missed } });
+			return res.json({ success: true, data: { right, total, move: 0, level_before: null, level_after: null, xp: 0, week_s: w.s, next: [], redo: true, missed } });
 		}
 		const result = await database.transaction(async (trx: any) => {
 			if (a.finished_at) return { move: a.move || 0, before: null, after: null, again: true, tested: false };
 			// Claim it: a second request sent at the same time waits here, finds it finished and moves nothing
-			const claimed = await trx('el_attempts').where('id', a.id).whereNull('finished_at').update({ right_count: right, total, self_rating: rating, listened_s: listened, finished_at: trx.fn.now() });
+			const claimed = await trx('el_attempts').where('id', a.id).whereNull('finished_at').update({ right_count: right, total, listened_s: listened, finished_at: trx.fn.now() });
 			if (!claimed) return { move: 0, before: null, after: null, again: true, tested: false };
 			await levelRowOf(trx, userId);
 			const row = await trx('el_levels').where('user_id', userId).forUpdate().first();
 			// A tested learner has one Level, moved by the weekly test only; a lesson moves Extensive's own one before the test
 			const tested = await testedLevelOf(trx, userId);
-			const move = tested ? 0 : await moveAfter(trx, userId, row.level, { id: a.id, level: a.level, ratio: total ? right / total : 0, rating });
+			const move = tested ? 0 : await moveAfter(trx, userId, row.level, { id: a.id, level: a.level, ratio: total ? right / total : 0 });
 			const before = tested ?? row.level;
 			const after = Math.min(9, Math.max(1, before + move));
 			await trx('el_attempts').where('id', a.id).update({ move });
@@ -395,8 +415,10 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			});
 			xp = won.xp;
 			// Kim cương: the first finish of a lesson, by result and not by minutes (COIN.earn.extensive*)
-			if (first) {
-				const good = isGood(total ? right / total : 0, rating);
+			// ... and only when most of its questions were answered: finishing an untouched lesson pays nothing
+			const worked = total > 0 && Object.keys(answers).length * 100 >= total * 80;
+			if (first && worked) {
+				const good = isGood(total ? right / total : 0);
 				const base = await earnCoins(database, userId, { reason: 'extensive', amount: COIN.earn.extensive, dedupe: `extensive:${a.lesson_id}`, meta: { attempt_id: a.id } });
 				const extra = good ? await earnCoins(database, userId, { reason: 'extensive', amount: COIN.earn.extensiveGood, dedupe: `extensive_good:${a.lesson_id}`, meta: { attempt_id: a.id } }) : { added: 0 };
 				gems += base.added + extra.added;
@@ -414,7 +436,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			ORDER BY x.done, abs(x.level - ?), (x.topic IS NOT DISTINCT FROM ?) DESC, random() LIMIT 3`, [a.lesson_id, a.lesson_id, level - 1, level + 1, level, lesson.topic]);
 		const acc = await accessOf(database, userId, 'el', logger, rows.map((r: any) => r.id));
 		const week = await weekSeconds(userId);
-		return res.json({ success: true, data: { right, total, self_rating: rating, move: result.tested ? null : result.move, level_before: result.before, level_after: result.after, xp, gems, skills, week_s: week.s, next: rows.map((r: any) => card(r, acc)), missed } });
+		return res.json({ success: true, data: { right, total, move: result.tested ? null : result.move, level_before: result.before, level_after: result.after, xp, gems, skills, week_s: week.s, next: rows.map((r: any) => card(r, acc)), missed } });
 	}));
 
 	router.post('/extensive/lessons/:key/unlock', wrap('unlock', async (req, res) => {

@@ -8,6 +8,7 @@
  * database/migrations/2027-02-07_word_levels.sql). The team sets the level and the meaning in
  * /admin/library?tab=words; a word with no level is not asked.
  */
+import { vnDay } from '../days';
 import { plainTr, subsOfLines } from '../lines';
 import type { Question } from './levelQuestions';
 
@@ -51,6 +52,13 @@ async function bandsFor(db: Db, userId: string, level: number): Promise<{ bands:
 	let [first, second] = own as [string, string];
 	while (first !== CEFR[CEFR.length - 1] && passed(first)) [first, second] = [CEFR[CEFR.indexOf(first) + 1]!, first];
 	return { bands: [first, second], moved: first !== own[0] };
+}
+
+/** New words a learner may learn on My words in one Vietnam day (the session's own new words are not counted) */
+export const NEW_WORDS_A_DAY = 10;
+export async function newWordsLeft(db: Db, userId: string): Promise<number> {
+	const row = await db('user_words').where({ user_id: userId, learnt_on: vnDay() }).count('* as n').first();
+	return Math.max(0, NEW_WORDS_A_DAY - (Number(row?.n) || 0));
 }
 
 /** Old words the words stage reviews before teaching new ones, at most (web docs/archive/one-daily-path-plan.md) */
@@ -98,7 +106,7 @@ async function pickOf(db: Db, userId: string, { bands, moved }: { bands: string[
 		WITH taught AS (
 			SELECT o.entry_id FROM plan_sessions s
 			CROSS JOIN LATERAL jsonb_array_elements(s.stages) st
-			CROSS JOIN LATERAL jsonb_array_elements_text(st->'items') x
+			CROSS JOIN LATERAL jsonb_array_elements_text((st->'items') || coalesce(st->'skipped', '[]'::jsonb)) x
 			JOIN lex_occurrences o ON o.id = x::uuid
 			WHERE s.user_id = :userId AND s.status <> 'dropped' AND st->>'key' = 'words'
 		), places AS (
@@ -132,6 +140,29 @@ const formsOf = (word: string) => {
 	return out.join('|');
 };
 const says = (text: string, words: string[]) => words.some((w) => new RegExp(`(^|[^a-z0-9])(${formsOf(w)})($|[^a-z0-9])`).test(plain(text)));
+
+/** Forms formsOf() cannot make, met in example sentences that are read aloud */
+const IRREGULAR: Record<string, string> = {
+	become: 'became', bind: 'bound', countryman: 'countrymen', get: 'got|gotten', kneel: 'knelt', outshine: 'outshone',
+	overcome: 'overcame', overtake: 'overtook', rebuild: 'rebuilt', shrink: 'shrank|shrunk', strike: 'struck',
+	swing: 'swung', undertake: 'undertook', win: 'won', flee: 'fled', leap: 'leapt', outgrow: 'outgrew|outgrown', schoolchild: 'schoolchildren',
+};
+
+/**
+ * The word exactly as the sentence says it ("falls apart" for fall apart), for the page to blank and to accept as
+ * typed; null when it cannot be found. The first word of a phrase may carry a regular ending too.
+ */
+export function heardIn(text: string, words: unknown[]): string | null {
+	for (const w of words.map((x) => plain(String(x || '').trim())).filter(Boolean)) {
+		const [head, ...rest] = w.split(/\s+/) as [string, ...string[]];
+		const tail = rest.join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const forms = rest.length ? `${formsOf(w)}|(${formsOf(head)}) ${tail}` : [formsOf(w), IRREGULAR[w]].filter(Boolean).join('|');
+		const m = new RegExp(`(^|[^a-z0-9])(${forms})(?![a-z0-9])`).exec(plain(text));
+		// plain() keeps every character's place, so the cut is made in the sentence as written
+		if (m) return text.slice(m.index + m[1]!.length, m.index + m[0].length);
+	}
+	return null;
+}
 
 /**
  * The sentence the word is really said in: the transcript line (else caption) nearest the saved time whose text has
@@ -242,9 +273,10 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 	const out = new Map<string, Question>();
 	if (!ids.length) return out;
 	const rows = (await db.raw(`
-		SELECT o.id, o.owner_type, o.start_ms, o.end_ms, o.line_text, o.line_tr, o.surface, o.sense_id, e.id AS entry_id, e.kind, e.lemma, e.ipa_us, s.pos, s.source, s.example_en, s.gloss_en, t.short, t.meaning,
+		SELECT o.id, o.owner_type, o.start_ms, o.end_ms, coalesce(vl.text, o.line_text) AS line_text, o.line_id, o.line_tr, o.surface, o.sense_id, e.id AS entry_id, e.kind, e.lemma, e.ipa_us, s.pos, s.source, s.example_en, s.gloss_en, t.short, t.meaning,
 			t.example_tr, sv.id AS video, sv.youtube_video_id, sv.has_burned_subs, sv.transcript
 		${PLACES}
+		LEFT JOIN video_lines vl ON vl.id = o.line_id
 		JOIN lex_senses s ON s.id = o.sense_id
 		WHERE o.id = ANY(?::uuid[])`, [ids])).rows;
 	for (const r of rows) {
@@ -254,7 +286,7 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 		const said: { id?: string; start: number; end: number; text: string } | null = clip ?? (voiced ? { start: 0, end: 0, text: String(r.example_en || r.lemma) } : await sentenceWith(db, r.video, Number(r.start_ms), r.transcript, [r.surface, r.lemma]));
 		if (!said) continue;
 		const before = voiced || clip ? null : await lineBefore(db, r.video, said.start);
-		const subs = await subsOfLines(db, [said.id ?? null, before?.id ?? null], lang);
+		const subs = await subsOfLines(db, [said.id ?? r.line_id ?? null, before?.id ?? null], lang);
 		const own = lang === BASE ? null : await db('lex_sense_translations').where({ sense_id: r.sense_id, lang }).first('short', 'meaning', 'example_tr');
 		// No translation in this language: fall back to the base text, the English gloss (lexicon-spec §8), never to Vietnamese
 		const fallback = lang !== BASE && !own;
@@ -286,12 +318,13 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 		out.set(r.id, {
 			id: r.id, family: 'V1', video_id: voiced ? '' : r.youtube_video_id, start: said.start, end: said.end, burned: !!r.has_burned_subs,
 			prompt: '', word: String(r.lemma), ipa: r.ipa_us || null, meaning: right, meaning_en: !fallback && r.gloss_en ? String(r.gloss_en) : null, pos: r.pos || null,
-			line_tr: voiced ? own?.example_tr || (fallback ? null : r.example_tr) || null : clip ? (lang === BASE ? r.line_tr || null : null) : subText(subs.get(said.id ?? '')?.text),
+			line_tr: voiced ? own?.example_tr || (fallback ? null : r.example_tr) || null : clip ? ((r.line_id ? subText(subs.get(r.line_id)?.text) : null) || (lang === BASE ? r.line_tr || null : null)) : subText(subs.get(said.id ?? '')?.text),
 			// Only the learner's own language: another language's words are not in this translation
 			line_mark: notes.find((x) => x.lang === lang)?.mark || null,
 			before: before ? { start: before.start, text: before.text, tr: subText(subs.get(before.id)?.text) } : null, options, answer_id: `o${at}`,
 			explain: [`${r.lemma}${r.ipa_us ? ` ${r.ipa_us}` : ''}: ${meaning}`, said.text && `“${said.text}”`, voiced && (own?.example_tr || (fallback ? null : r.example_tr))].filter(Boolean).join('\n'),
 			note: note?.note || null, pair: pairOf(note?.pair), usage: await withClips(db, note?.usage ?? [], said.text, lang), more, line: said.text || null, title: null,
+			heard_as: heardIn(said.text, [r.surface, r.lemma]),
 		});
 	}
 	return out;

@@ -64,7 +64,7 @@ export async function reviewList(db: Db, opts: { min?: number; page?: number; li
 
 	// The key of each question is read with its text (a clip's right option is not stored): flags are worked out here
 	const questions = await questionsOf(db, rows.map((x) => x.id), BASE);
-	const name = await familyNames(db, BASE);
+	const name = await familyNames(db, BASE, true);
 	const all: ReviewRow[] = [];
 	for (const x of rows) {
 		const q = questions.get(x.id);

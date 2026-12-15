@@ -35,6 +35,8 @@ export type Question = {
 	pos?: string | null
 	line_tr?: string | null
 	line_mark?: string | null
+	/** a new word: the word exactly as `line` says it ("falls apart" for fall apart) */
+	heard_as?: string | null
 	/** a new word in a video: the sentence said just before, played first so there is something to guess from */
 	before?: { start: number; text: string; tr: string | null } | null
 	/** shown after the guess: what the word means in this sentence, and what it often goes with (table lex_notes) */
@@ -113,7 +115,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string): Prom
 	const ilTr = await translations(db, 'il_translations', il.map((x: any) => x.id), lang);
 
 	const trapIds = idsOf('il_trap');
-	const traps = trapIds.length ? await db('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+	const traps = trapIds.length ? await db('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 		.whereIn('s.id', trapIds).select('s.id', 's.text', 's.traps', 's.start_ms', 's.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs') : [];
 	const trapBy = new Map<string, any>(traps.map((x: any) => [x.id, x]));
 
@@ -201,11 +203,11 @@ export async function namedMoves(db: Db, moves: { family: string; before: number
 	return moves.map((m) => ({ ...m, name: name(m.family) }));
 }
 
-/** Family names in the learner's language */
-export async function familyNames(db: Db, lang: string): Promise<(code: string) => string> {
-	const rows = await db('diag_group_translations').whereIn('lang', [lang, BASE]).select('group_code', 'lang', 'name');
+/** Skills in the learner's language, as the mistake they feel ("Hay bỏ sót âm cuối"); `plain`: the skill's own name, for the team */
+export async function familyNames(db: Db, lang: string, plain = false): Promise<(code: string) => string> {
+	const rows = await db('diag_group_translations').whereIn('lang', [lang, BASE]).select('group_code', 'lang', 'name', 'mistake');
 	const by = new Map<string, string>();
-	for (const r of rows.filter((x: any) => x.lang === BASE)) by.set(r.group_code, r.name);
-	for (const r of rows.filter((x: any) => x.lang === lang)) by.set(r.group_code, r.name);
+	for (const r of rows.filter((x: any) => x.lang === BASE)) by.set(r.group_code, (!plain && r.mistake) || r.name);
+	for (const r of rows.filter((x: any) => x.lang === lang)) by.set(r.group_code, (!plain && r.mistake) || r.name);
 	return (code: string) => by.get(code) ?? code;
 }

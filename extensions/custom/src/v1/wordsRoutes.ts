@@ -8,12 +8,11 @@
  *                               saves a word (once; a word already saved keeps its card, made by a trigger). Meaning and IPA come from
  *                               the dictionary when the caller has none.
  *   POST /words/remove          { word }
- *   POST /words/archive         { word, archived }  hide a word from the list and from review without losing its progress (the card's suspended_at)
  *
  * A word's stage: new (never reviewed), learning, known (held for 21 days or more).
  */
 import { wordKey } from '../lib/dict';
-import { dueReviews } from '../lib/reviewDue';
+import { newWordsLeft } from '../lib/level/levelWords';
 import { UUID_RE } from '../lib/lessons';
 import { cleanIpa, englishGlosses, meaningFor, meaningsOf, VIETNAMESE } from '../lib/meanings';
 
@@ -53,7 +52,7 @@ export function registerWordsRoutes(router: any, context: any) {
 	const item = (r: any) => ({
 		id: r.id, word: r.word, shown: r.shown, meaning: r.meaning, ipa: cleanIpa(r.ipa), source: r.source,
 		video_id: r.video_id, start: r.start_ms, end: r.end_ms, example: r.example,
-		stage: stageOf(r), archived: !!r.suspended_at, due: r.due, saved_at: r.date_created,
+		stage: stageOf(r), due: r.due, saved_at: r.date_created,
 	});
 
 	router.get('/words', wrap('list', async (req, res) => {
@@ -66,8 +65,7 @@ export function registerWordsRoutes(router: any, context: any) {
 		const sort = String(req.query?.sort || 'new');
 		// The schedule of a word is its card in review_cards (the one table of every review card)
 		const list = database('user_words as w').leftJoin('review_cards as c', function (this: any) { this.on('c.ref_id', 'w.id').andOn('c.kind', database.raw("'word'")); })
-			.select('w.*', 'c.due', 'c.stability', 'c.last_review', 'c.suspended_at').where('w.user_id', userId);
-		if (filter === 'archived') list.whereNotNull('c.suspended_at'); else list.whereNull('c.suspended_at');
+			.select('w.*', 'c.due', 'c.stability', 'c.last_review').where('w.user_id', userId);
 		if (q) list.where((w: any) => w.where('w.word', 'like', `%${q}%`).orWhereRaw('lower(w.meaning) like ?', [`%${q}%`]));
 		if (filter === 'due') list.where('c.due', '<=', database.fn.now());
 		else if (filter === 'new') list.whereNull('c.last_review');
@@ -77,16 +75,14 @@ export function registerWordsRoutes(router: any, context: any) {
 		const searched = q ? Number((await list.clone().clearSelect().count('* as n').first())?.n || 0) : null;
 		list.orderBy(sort === 'az' ? [{ column: 'w.word' }] : sort === 'due' ? [{ column: 'c.due' }, { column: 'w.word' }] : [{ column: 'w.date_created', order: 'desc' }]);
 		const rows = await list.limit(limit).offset((page - 1) * limit);
-		const c = (await database.raw(`SELECT count(*) FILTER (WHERE c.suspended_at IS NULL)::int AS all,
-				count(*) FILTER (WHERE c.suspended_at IS NOT NULL)::int AS archived,
-				count(*) FILTER (WHERE c.suspended_at IS NULL AND c.due <= now())::int AS due,
-				count(*) FILTER (WHERE c.suspended_at IS NULL AND c.last_review IS NULL)::int AS new,
-				count(*) FILTER (WHERE c.suspended_at IS NULL AND c.last_review IS NOT NULL AND c.stability < ?)::int AS learning,
-				count(*) FILTER (WHERE c.suspended_at IS NULL AND c.last_review IS NOT NULL AND c.stability >= ?)::int AS known
+		const c = (await database.raw(`SELECT count(*)::int AS all,
+				count(*) FILTER (WHERE c.due <= now())::int AS due,
+				min(c.due) FILTER (WHERE c.due > now()) AS next_due,
+				count(*) FILTER (WHERE c.last_review IS NULL)::int AS new,
+				count(*) FILTER (WHERE c.last_review IS NOT NULL AND c.stability < ?)::int AS learning,
+				count(*) FILTER (WHERE c.last_review IS NOT NULL AND c.stability >= ?)::int AS known
 			FROM user_words w LEFT JOIN review_cards c ON c.ref_id = w.id AND c.kind = 'word' WHERE w.user_id = ?`, [KNOWN_DAYS, KNOWN_DAYS, userId])).rows[0];
-		const total = searched ?? Number(c[['archived', 'due', 'new', 'learning', 'known'].includes(filter) ? filter : 'all']);
-		// The button's number is every card due (all kinds), the same as the header's: one review for everything
-		c.due = await dueReviews(database, userId);
+		const total = searched ?? Number(c[['due', 'new', 'learning', 'known'].includes(filter) ? filter : 'all']);
 		// The meaning is shown in the learner's language now, not the one it was saved in (the saved text is the last fallback)
 		const l = String(req.query?.lang || 'vi').slice(0, 2).toLowerCase();
 		const meanings = await meaningsOf(database, rows.map((r: any) => r.word), l);
@@ -95,6 +91,7 @@ export function registerWordsRoutes(router: any, context: any) {
 		const glosses = vi ? new Map<string, string>() : await englishGlosses(database, rows.filter((r: any) => !meanings.has(r.word)).map((r: any) => r.word));
 		const saved = (text: string | null) => (vi || !text || !VIETNAMESE.test(text) ? text : null);
 		const items = rows.map((r: any) => ({ ...item(r), meaning: meanings.get(r.word) || glosses.get(r.word) || saved(r.meaning) }));
+		c.new_left = await newWordsLeft(database, userId);
 		return res.json({ success: true, data: { items, total, page, limit, counts: c } });
 	}));
 
@@ -129,16 +126,6 @@ export function registerWordsRoutes(router: any, context: any) {
 		const row = await database('user_words as w').leftJoin('review_cards as c', function (this: any) { this.on('c.ref_id', 'w.id').andOn('c.kind', database.raw("'word'")); })
 			.select('w.*', 'c.due', 'c.stability', 'c.last_review').where({ 'w.user_id': userId, 'w.word': word }).first();
 		return res.json({ success: true, data: item(row) });
-	}));
-
-	router.post('/words/archive', wrap('archive', async (req, res) => {
-		const userId = userOf(req);
-		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
-		const word = wordKey(String(req.body?.word || ''));
-		const w = word ? await database('user_words').select('id').where({ user_id: userId, word }).first() : null;
-		if (!w) return res.status(404).json({ success: false, message: 'Not found' });
-		await database('review_cards').where({ user_id: userId, kind: 'word', ref_id: w.id }).update({ suspended_at: req.body?.archived === false ? null : database.fn.now() });
-		return res.json({ success: true, data: null });
 	}));
 
 	router.post('/words/remove', wrap('remove', async (req, res) => {

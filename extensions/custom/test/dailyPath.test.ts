@@ -15,8 +15,10 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { DEFAULT_LEVEL_RULES, bOfLevel, chance, familiesOfLevel, loadLevelRules, recordAnswers } from '../src/lib/level/ability';
 import { bForChoice, nextB, pOf, sampleKey, targetOf, weightOf } from '../src/lib/level/fit';
 import { causeOfLabel, causeRules, saveCause, saveElFound, saveFound, saveIlLabels, soundFromCauses } from '../src/lib/level/causes';
-import { planSession, planWeek } from '../src/lib/level/planner';
-import { getSession, saveAnswer, saveStage, today } from '../src/lib/level/levelSession';
+import { focusOf, planSession, planWeek } from '../src/lib/level/planner';
+import { HOLD_STEPS, cutOf, holdStep, needsHold, stepAfter } from '../src/lib/level/hold';
+import { foundStatus, mistakes, speedStatus } from '../src/lib/level/mistakes';
+import { getSession, saveAnswer, saveStage, reportQuestion, skipQuestion, today } from '../src/lib/level/levelSession';
 import { dueWords, keepWord, meaningChoices, pickWords, WORD_REVIEW } from '../src/lib/level/levelWords';
 import { namedMoves, LevelError } from '../src/lib/level/levelQuestions';
 import { PLAYABLE } from '../src/lib/level/playable';
@@ -560,6 +562,29 @@ test('review questions: one wrong answer picked more than the rest is flagged', 
 	assert.ok(row.wrong!.count >= 10);
 }));
 
+test('skip: only a reported question; it leaves the stage unanswered, and its word is kept unless the answer is wrong', () => rolledBack(async (trx) => {
+	const user = await learner(trx);
+	const plan: any = await planSession(trx, user);
+	const id = plan.session.id;
+	const words: any[] = (await getSession(trx, user, id, 'vi-VN')).stages.find((s: any) => s.kind === 'words')!.questions;
+	const [a, b] = words;
+	const kept = async () => Number((await trx('user_words').where('user_id', user).count('* as n').first()).n);
+	await assert.rejects(skipQuestion(trx, user, id, { question_id: a.id }), LevelError);
+
+	await reportQuestion(trx, user, id, { question_id: a.id, issue: 'video_issue' });
+	await skipQuestion(trx, user, id, { question_id: a.id });
+	await skipQuestion(trx, user, id, { question_id: a.id });
+	assert.equal(await kept(), 1);
+	await reportQuestion(trx, user, id, { question_id: b.id, issue: 'wrong_answer' });
+	await skipQuestion(trx, user, id, { question_id: b.id });
+	assert.equal(await kept(), 1);
+
+	const stored = (await trx('plan_sessions').where('id', id).first('stages')).stages.find((s: any) => s.key === 'words');
+	assert.deepEqual(stored.skipped, [a.id, b.id]);
+	assert.ok(!stored.items.includes(a.id) && !stored.items.includes(b.id));
+	assert.equal(Object.keys(stored.answers || {}).length, 0);
+}));
+
 test('over HTTP: the routes ask for a learner, and old words come back with the right exercise', async () => {
 	const user = randomUUID();
 	await db('directus_users').insert({ id: user, email: `daily-http-${user}@test.local`, status: 'active' });
@@ -589,3 +614,62 @@ test('over HTTP: the routes ask for a learner, and old words come back with the 
 		await db('directus_users').where('id', user).delete();
 	}
 });
+
+// ── The focus of each session, and "I forget the last sentence" ─────────
+
+test('each session works on the skill that is weakest that day', () => rolledBack(async (trx) => {
+	const user = await learner(trx, 3);
+	const set = (family: string, theta: number) => trx('learner_skill').insert({ user_id: user, family, theta, n: 20 }).onConflict(['user_id', 'family']).merge();
+	for (const [f, t] of [['D1', 0.5], ['D3', 0.2], ['D6', 0.2], ['M1', -1.5]] as const) await set(f, t);
+	const week = await planWeek(trx, user);
+	assert.equal(week.focus, 'M1');
+	const rules = await loadLevelRules(trx);
+	assert.equal((await focusOf(trx, user, 3, rules, week)).focus, 'M1');
+	await set('M1', 0.4);
+	await set('D3', -1.5);
+	const { focus, others } = await focusOf(trx, user, 3, rules, week);
+	assert.equal(focus, 'D3', 'the week keeps M1, the session follows the learner');
+	assert.ok(!others.includes('D3') && others.includes('M1'));
+	const report: any = await mistakes(trx, user, 'vi-VN');
+	assert.equal(report.skills[0].code, 'D3');
+	assert.equal(report.skills[0].weakest, true);
+	assert.ok(!report.skills.some((s: any) => s.code === 'M1'), 'the main idea has its own place');
+}));
+
+test('a stretch to keep in mind: whole sentences, about the length asked, something said after the answer', () => {
+	const lines = Array.from({ length: 20 }, (_, i) => ({ start: i * 4000, end: i * 4000 + 3800 }));
+	const cut = cutOf(lines, { start: 8000, end: 11800 }, 20)!;
+	assert.equal(cut.start, 4000, 'one sentence before the answer');
+	assert.ok(Math.abs(cut.end - cut.start - 20000) <= 2000 && cut.end >= 16800);
+	assert.equal(cutOf(lines, { start: 76000, end: 79800 }, 20), null, 'the answer is the last thing said');
+	assert.equal(stepAfter(0, 2, 3), 1);
+	assert.equal(stepAfter(1, 1, 3), 1);
+	assert.equal(stepAfter(1, 0, 3), 0);
+	assert.equal(stepAfter(0, 0, 3), 0);
+	assert.equal(stepAfter(HOLD_STEPS.length - 1, 3, 3), HOLD_STEPS.length - 1);
+	assert.equal(foundStatus(3, 5), 'watch');
+	assert.equal(foundStatus(4, 10), 'yes');
+	assert.equal(speedStatus({ right: 8, n: 10 }, { right: 5, n: 10 }), 'yes');
+});
+
+test('answers lost in long audio bring short stretches, which grow and move no percent', () => rolledBack(async (trx) => {
+	const user = await learner(trx, 4);
+	assert.equal(await needsHold(trx, user, await loadLevelRules(trx)), false);
+	for (const d of [0, 1]) await addCause(trx, user, 'lost', 'M1', d);
+	const plan: any = await planSession(trx, user);
+	const mix = plan.session.stages.find((s: any) => s.key === 'mix');
+	const ids = Object.keys(mix.cut);
+	assert.equal(ids.length, 3);
+	assert.equal(mix.hold, 0);
+	const page = await getSession(trx, user, plan.session.id, 'vi-VN');
+	const asked = page.stages.flatMap((s: any) => s.questions).filter((q: any) => ids.includes(q.id));
+	for (const q of asked) assert.ok(q.end - q.start <= 26000 && q.end - q.start >= 14000, `${q.end - q.start} ms`);
+	const day: any = await today(trx, user, 'vi-VN');
+	assert.equal(day.session.mistake.code, plan.session.stages.find((s: any) => s.key === 'focus').family);
+	assert.deepEqual(day.session.stages.find((s: any) => s.kind === 'mixed').parts.find((x: any) => x.code === 'memory').count, 3);
+	const before = await trx('learner_skill').where({ user_id: user, family: 'M3' }).first('n');
+	for (const q of asked) await saveAnswer(trx, user, page.id, { question_id: q.id, option_id: q.answer_id, listens: 1 });
+	assert.deepEqual(await trx('learner_skill').where({ user_id: user, family: 'M3' }).first('n'), before, 'no percent moved');
+	await trx('plan_sessions').where('id', page.id).update({ status: 'finished', finished_at: trx.fn.now() });
+	assert.equal(await holdStep(trx, user), 1, 'all right: 30 seconds next');
+}));

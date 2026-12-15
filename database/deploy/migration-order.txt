@@ -65,3 +65,9 @@
 2027-02-27_word_clips.sql
 2027-02-28_answer_log.sql
 2027-02-28_bank_levels.sql
+2027-03-01_no_word_archive.sql
+2027-03-02_word_learnt_new.sql
+2027-03-03_mistake_names.sql
+2027-03-04_answer_lookups.sql
+2027-03-05_question_lines.sql
+2027-03-06_lex_occurrence_line.sql

@@ -422,7 +422,7 @@ export async function submitTest(db: Db, userId: string, id: string, lang: strin
 			await updateBar(trx, userId, rules);
 		}
 		let gems = 0;
-		if (a.kind === 'weekly' && !opts.auto) gems += (await earnCoins(trx, userId, { reason: 'skill_test', amount: rules.gems_test, dedupe: `level:test:${a.id}` })).added;
+		if (a.kind === 'weekly' && !opts.auto && pct >= rules.gems_min_pct) gems += (await earnCoins(trx, userId, { reason: 'skill_test', amount: rules.gems_test, dedupe: `level:test:${a.id}` })).added;
 		if (up) gems += (await earnCoins(trx, userId, { reason: 'skill_test', amount: rules.gems_level_up, dedupe: `level:up:${a.level + 1}` })).added;
 		const weakest = [...skills].sort((x, y) => x.pct - y.pct)[0];
 		const result: Stored = { passed, level: a.level, new_level: up ? a.level + 1 : a.level, pct, gems, skills, next_focus: passed ? null : weakest?.family ?? null };

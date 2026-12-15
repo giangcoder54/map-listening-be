@@ -80,40 +80,31 @@ export async function answerLines(db: Db, questions: Question[], lang: string): 
 	return out;
 }
 
-/** The English that shows why the answer is right, listed under the explanation, each line to hear alone */
+/** The English that shows why the answer is right, each line to hear alone */
 export type Proof = { start: number; end: number; text: string; tr: string | null };
 
 /**
- * By question id. A main-idea question of Intensive has its sentences ticked (il_lessons.gist_sentences). Any
- * other question only needs them when its explanation quotes no English: the sentences found above, else the
- * Extensive question's answer times.
+ * By question id, for every question with a prompt, one row per sentence (the answer box, web components/AnswerBox.vue).
+ * The sentences come from question_lines (the same for Extensive, Intensive gist and test questions); a question
+ * without any yet (a clip's question, or not worked out) takes the sentences found above.
  */
 export async function proofLines(db: Db, questions: Question[], said: Map<string, Said>, lang: string): Promise<Map<string, Proof[]>> {
 	const out = new Map<string, Proof[]>();
 	const asked = questions.filter((q) => q.prompt && !q.word);
 	if (!asked.length) return out;
-	const ids = asked.map((q) => q.id);
-	const gist = await db('learn_items as i').join('il_lessons as l', 'l.id', 'i.source_id').join('il_sentences as s', 's.lesson_id', 'l.id')
-		.whereIn('i.id', ids).where('i.source', 'il_gist').whereRaw('s.n = any(l.gist_sentences)')
-		.orderBy('s.n').select('i.id', 's.line_id', 's.text', 's.start_ms', 's.end_ms');
-
-	const bare = asked.filter((q) => !/[“"][^”"]{6,}[”"]/.test(q.explain ?? '') && !gist.some((g: any) => g.id === q.id));
-	const timed = bare.filter((q) => !said.has(q.id)).map((q) => q.id);
-	const el = timed.length ? await db('learn_items as i').join('el_questions as q', 'q.id', 'i.source_id')
-		.join('el_lessons as l', 'l.id', 'q.lesson_id')
-		.join('video_lines as vl', (j: any) => j.on('vl.source_video_id', 'l.source_video_id').andOn('vl.end_ms', '>', 'q.answer_start').andOn('vl.start_ms', '<', 'q.answer_end'))
-		.whereIn('i.id', timed).where('i.source', 'el_question').where('vl.kind', 'sentence')
-		.orderBy('vl.start_ms').select('i.id', 'vl.id as line_id', 'vl.text', 'vl.start_ms', 'vl.end_ms') : [];
-
-	const rows = [...gist, ...el];
+	const rows = await db('learn_items as i')
+		.join('question_lines as k', (j: any) => j.on('k.source', 'i.source').andOn('k.source_id', 'i.source_id'))
+		.join('video_lines as vl', 'vl.id', 'k.line_id')
+		.whereIn('i.id', asked.map((q) => q.id)).orderBy('vl.start_ms')
+		.select('i.id', 'vl.id as line_id', 'vl.text', 'vl.start_ms', 'vl.end_ms');
 	const subs = await subsOfLines(db, rows.map((r: any) => r.line_id), lang);
 	for (const r of rows) {
 		const tr = subs.get(r.line_id)?.text;
 		out.set(r.id, [...(out.get(r.id) ?? []), { start: r.start_ms, end: r.end_ms, text: String(r.text), tr: tr ? plainTr(tr) : null }]);
 	}
-	for (const q of bare) {
+	for (const q of asked) {
 		const s = said.get(q.id);
-		if (s) out.set(q.id, [{ start: s.start, end: s.end, text: s.text, tr: s.tr }]);
+		if (s && !out.has(q.id)) out.set(q.id, s.lines.filter((l) => l.start >= s.start && l.end <= s.end));
 	}
 	return out;
 }

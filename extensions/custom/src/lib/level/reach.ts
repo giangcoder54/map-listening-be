@@ -90,9 +90,9 @@ export async function updateReach(db: Db, userId: string, rules: LevelRules) {
 	const rows = await db('plan_sessions').where({ user_id: userId, status: 'finished' }).orderBy('finished_at', 'desc').limit(12).select('finished_at', 'stages');
 	const given = rows.map((s: any) => ({
 		finishedAt: new Date(s.finished_at).toISOString(),
-		// new words say nothing about the ear; slow play is help
+		// new words say nothing about the ear; slow play is help; a shortened stretch (hold.ts) is not the passage's length
 		answers: (s.stages || []).filter((x: any) => x.key !== 'words' && x.key !== 'review')
-			.flatMap((x: any) => Object.entries(x.answers || {}).filter(([, a]: any) => !a.slow).map(([id, a]: any) => ({ id, right: !!a.right }))),
+			.flatMap((x: any) => Object.entries(x.answers || {}).filter(([id, a]: any) => !a.slow && !x.cut?.[id]).map(([id, a]: any) => ({ id, right: !!a.right }))),
 	}));
 	const ids = [...new Set(given.flatMap((s: any) => s.answers.map((a: any) => a.id)))];
 	if (!ids.length) return;

@@ -16,7 +16,7 @@ import { typedRight } from '../lib/diag/diagTyped';
 import { wordKey } from '../lib/dict';
 import { fromDict } from './wordsRoutes';
 import { applyEvidence, loadRules } from '../lib/evidence';
-import { recordAnswers } from '../lib/level/ability';
+import { recordAnswers, skillsOf } from '../lib/level/ability';
 import { contexts, gradeItem, gradeTest, type AnswerIn, type Item, type PassageIn, type Question } from '../lib/diag/diagScore';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -34,7 +34,9 @@ export function registerDiagRoutes(router: any, context: any) {
 	const groupNames = async (lang: string) => {
 		const rows = await database('diag_group_translations').whereIn('lang', [lang, 'vi-VN']);
 		const out: Record<string, any> = {};
-		for (const r of rows.sort((a: any, b: any) => (a.lang === 'vi-VN' ? -1 : 1) - (b.lang === 'vi-VN' ? -1 : 1))) out[r.group_code] = { ...(out[r.group_code] || {}), ...Object.fromEntries(Object.entries(r).filter(([, v]) => v != null && !(Array.isArray(v) && !v.length))) };
+		for (const r of rows.sort((a: any, b: any) => (a.lang === 'vi-VN' ? -1 : 1) - (b.lang === 'vi-VN' ? -1 : 1))) out[r.group_code] = { ...(out[r.group_code] || {}), ...(r.mistake ? { mistake: r.mistake } : {}), ...Object.fromEntries(Object.entries(r).filter(([, v]) => v != null && !(Array.isArray(v) && !v.length))) };
+		// learners read the mistake they feel, not the skill's name (migration 2027-03-03)
+		for (const g of Object.values(out)) if (g.mistake) g.name = g.mistake;
 		return out;
 	};
 	const levelInfo = async (level: number | null, lang: string) => {
@@ -62,7 +64,7 @@ export function registerDiagRoutes(router: any, context: any) {
 		const lang = langOf(req);
 		const form = await formOf(req.query?.code ? String(req.query.code) : null, req.query?.level ? String(req.query.level) : null, userOf(req));
 		if (!form) return res.status(404).json({ success: false, message: 'No test' });
-		const items = await database('diag_items as i').join('il_sentences as s', 's.id', 'i.il_sentence_id').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+		const items = await database('diag_items as i').join('il_sentences_v as s', 's.id', 'i.il_sentence_id').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 			.where({ 'i.form_id': form.id, 'i.status': 'published' }).orderBy('i.sort')
 			.select('i.id', 'i.part', 'i.mode', 'i.sort', 's.start_ms', 's.end_ms', 's.text as sentence', 'i.target_text', 'sv.youtube_video_id as video_id', 'sv.has_burned_subs as burned');
 		const options = await database('diag_options').whereIn('item_id', items.map((i: any) => i.id)).orderBy('sort');
@@ -113,7 +115,7 @@ export function registerDiagRoutes(router: any, context: any) {
 		if (!UUID.test(String(req.params.id))) return res.status(404).json({ success: false });
 		const q = await database('diag_questions').where('id', req.params.id).first();
 		if (!q) return res.status(404).json({ success: false });
-		const lines = await database('il_sentences').where('lesson_id', q.il_lesson_id).whereIn('n', q.answer_sentences).orderBy('n').select('n', 'text');
+		const lines = await database('il_sentences_v').where('lesson_id', q.il_lesson_id).whereIn('n', q.answer_sentences).orderBy('n').select('n', 'text');
 		return res.json({ success: true, data: { lines } });
 	}));
 
@@ -148,7 +150,7 @@ export function registerDiagRoutes(router: any, context: any) {
 		const body = req.body || {};
 		const form = await formOf(String(body.form || ''), null);
 		if (!form) return res.status(404).json({ success: false, message: 'No test' });
-		const itemRows = await database('diag_items as i').join('il_sentences as s', 's.id', 'i.il_sentence_id').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+		const itemRows = await database('diag_items as i').join('il_sentences_v as s', 's.id', 'i.il_sentence_id').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 			.where({ 'i.form_id': form.id, 'i.status': 'published' }).orderBy('i.sort')
 			.select('i.id', 'i.part', 'i.mode', 'i.group_code', 'i.family_code', 'i.level', 'i.weight', 's.wpm', 'l.level9', database.raw('coalesce(s.accent, l.accent) as accent'), 'i.target_text', 's.start_ms', 's.end_ms', 'l.short_id', 's.id as sentence_id', 's.text as sentence', 'sv.youtube_video_id as video_id');
 		const optRows = await database('diag_options').whereIn('item_id', itemRows.map((i: any) => i.id));
@@ -269,7 +271,9 @@ export function registerDiagRoutes(router: any, context: any) {
 		const names = await groupNames(langOf(req));
 		const p = userId ? await database('learner_profile').where('user_id', userId).first() : null;
 		const raw = p ? (typeof p.groups === 'string' ? JSON.parse(p.groups) : p.groups || {}) : {};
-		const mine = raw[code]?.last ? { n: raw[code].last.length, pct: raw[code].last.length ? Math.round((raw[code].last.reduce((a: number, b: number) => a + b, 0) / raw[code].last.length) * 100) : null, tier: raw[code].tier } : null;
+		// one skill: the same percent as the profile and Today (lib/level/mistakes.ts); a whole group keeps its last answers
+		const skill = userId && p?.level && /^[DM]\d$/.test(code) ? (await skillsOf(database, userId, p.level, [code]))[0]! : null;
+		const mine = skill ? { n: skill.n, pct: skill.n ? skill.percent : null, tier: skill.status } : raw[code]?.last ? { n: raw[code].last.length, pct: raw[code].last.length ? Math.round((raw[code].last.reduce((a: number, b: number) => a + b, 0) / raw[code].last.length) * 100) : null, tier: raw[code].tier } : null;
 		const skills = await database('listening_skills').where('diag_family', code).orWhere((b: any) => { if (code === 'DECODE') b.whereNotNull('diag_family'); else b.whereRaw('false'); }).select('slug', 'name');
 		const lessons = await lessonsFor(userId, code, p?.level ?? null, 12);
 		return res.json({ success: true, data: { code, parent: g.parent, short: null, advice: null, example: null, ...(names[code] || {}), methods: names[code]?.methods?.length ? names[code].methods : (g.parent ? names[g.parent]?.methods ?? [] : []), mine, skills, lessons } });

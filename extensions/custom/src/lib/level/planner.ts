@@ -3,6 +3,7 @@
  *
  *   planWeek()     focus = the weakest skill of the learner's level, 3 others to keep warm, the weakest skill
  *                  outside the level, the main format of each of the 4 sessions
+ *   focusOf()      the focus of ONE session: the learner's weakest skill that day (web docs/level-week-model.md 2)
  *   planSession()  one session a day, Monday to Friday (web docs/level-week-model.md 2). Unfinished past 0h it is
  *                  'missed' and can be bought back within its week; Friday is the weekly review (nothing new)
  *                  the stages: words, focus, mix, main (no review stage: web docs/archive/one-daily-path-plan.md). Items come from learn_items:
@@ -19,6 +20,7 @@ import { bForChoice, pOf, sampleKey, targetOf, weightOf } from './fit';
 import { pickFixes } from './fixes';
 import { causeRules, soundFromCauses } from './causes';
 import { reachOf, reachWeight, type Reach } from './reach';
+import { HOLD_ITEMS, HOLD_STEPS, holdStep, needsHold, pickHold, type Cut } from './hold';
 
 type Db = any;
 
@@ -118,6 +120,25 @@ export async function planWeek(db: Db, userId: string, opts: { force?: boolean }
 	};
 	const [saved] = await db('plan_weeks').insert(row).onConflict(['user_id', 'week_start']).merge().returning('*');
 	return saved;
+}
+
+/**
+ * What today's session works on: the weakest skill of the level as it is now, so the plan follows the learner from
+ * one session to the next. When that is a meaning skill but the misses say the words were not heard, the sound skill
+ * behind them. `others`: the rest, weakest first, for the mix.
+ */
+export async function focusOf(db: Db, userId: string, level: number, rules: LevelRules, week: { focus: string; own_family?: string | null }): Promise<{ focus: string; others: string[] }> {
+	const prio = await priorities(db);
+	const stocked = new Set((await stockOf(db, level, 'family')).map((x: any) => x.family));
+	const ranked = (await skillsOf(db, userId, level, await familiesOfLevel(db, level), rules)).filter((s) => stocked.has(s.family))
+		.sort((a, b) => a.percent - b.percent || (prio.get(a.family) ?? 99) - (prio.get(b.family) ?? 99)).map((s) => s.family);
+	let focus = ranked[0] ?? week.focus;
+	if (focus.startsWith('M')) {
+		const need = causeRules(rules).week;
+		focus = (await soundFromCauses(db, userId, ranked.filter((f) => f.startsWith('D')), need.windowDays, need)) ?? focus;
+	}
+	const others = [...new Set([...ranked, ...(week.own_family ? [week.own_family] : [])])].filter((f) => f !== focus);
+	return { focus, others: others.slice(0, 4) };
 }
 
 type Picked = { id: string; family: string; video: string; start: number; end: number; wpm?: number | null; typed?: boolean; b?: number; level?: number; uses?: number; favourite?: boolean };
@@ -277,6 +298,8 @@ export type Stage = {
 	key: 'review' | 'words' | 'focus' | 'mix' | 'main'; family?: string; format?: string; items: string[]
 	/** words: how many words were given in place of ones the learner knew */
 	swaps?: number
+	/** questions the learner reported and skipped (lib/level/levelSession.ts skipQuestion) */
+	skipped?: string[]
 	/** by item id */
 	/** found: a meaning question missed at first, the replay step the learner then got it at (1 the answer's sentence,
 	 *  2 with its English, 3 shown the answer). It says where the miss was; the first pick alone counts for the skill */
@@ -290,6 +313,9 @@ export type Stage = {
 	fix?: Record<string, string>
 	/** The chance of a right answer each question was picked with (fit.ts), to check the aim against the answers */
 	p?: Record<string, number>
+	/** "I forget the last sentence" practice (lib/level/hold.ts): the stretch played of these items, and its step */
+	cut?: Record<string, Cut>
+	hold?: number
 };
 export type SessionPlan =
 	| { state: 'needs_test' }
@@ -305,16 +331,16 @@ export type SessionPlan =
  * The Friday review: the focus skill again with questions already asked (this week's and the missed ones first), and
  * the week's misses as other questions. Nothing else is new. null: too little to review (a new learner).
  */
-async function reviewStages(db: Db, userId: string, week: any, size: { focus: number }, rules: LevelRules, taken: Taken, fit: Fit): Promise<Stage[] | null> {
+async function reviewStages(db: Db, userId: string, week: any, focus: string, size: { focus: number }, rules: LevelRules, taken: Taken, fit: Fit): Promise<Stage[] | null> {
 	const again = (await db.raw(`
 		SELECT i.id FROM learn_item_seen s JOIN learn_items i ON i.id = s.item_id JOIN learn_passages p ON p.id = i.passage_id
 		WHERE s.user_id = ? AND i.active AND i.state = 'practice' AND p.pool = 'practice' AND i.family = ? AND ${PLAYABLE}
 		ORDER BY (s.seen_at >= ?::date) DESC, (coalesce(s.owed, 0) > 0) DESC, random()
-		LIMIT ?`, [userId, week.focus, week.week_start, size.focus])).rows.map((x: any) => x.id as string);
+		LIMIT ?`, [userId, focus, week.week_start, size.focus])).rows.map((x: any) => x.id as string);
 	const fixes = await pickFixes(db, userId, size.focus, (c) => taken.add(c), rules, fit);
 	if (again.length + fixes.items.length < 6) return null;
 	const stages: Stage[] = [];
-	if (again.length) stages.push({ key: 'focus', family: week.focus, items: again });
+	if (again.length) stages.push({ key: 'focus', family: focus, items: again });
 	if (fixes.items.length) stages.push({ key: 'mix', items: fixes.items, fix: fixes.of });
 	if ((await dueWords(db, userId)) > 0) stages.unshift({ key: 'words', items: [] });
 	stages[0]!.weekly = true;
@@ -364,7 +390,8 @@ export async function planSession(db: Db, userId: string, opts: { extra?: boolea
 		const stretch = await stretchShare(trx, userId, rules);
 		// Fitting the questions to the learner (fit.ts): θ of every skill this session may ask, today's aim
 		const families = await familiesOfLevel(trx, level);
-		const asked = [...new Set([week.focus, ...(week.review_families || []), ...(week.own_family ? [week.own_family] : []), ...families])];
+		const { focus: weakest, others } = await focusOf(trx, userId, level, rules, week);
+		const asked = [...new Set([weakest, ...others, ...families])];
 		const thetaBy = new Map((await skillsOf(trx, userId, level, asked, rules)).map((s) => [s.family, s.theta]));
 		const fit: Fit = { on: !!rules.fit_on, theta: (f) => thetaBy.get(f) ?? bOfLevel(level), target: targetOf(await lastShares(trx, userId), rules), p: {}, level, reach: reachOf(profile?.reach) };
 		const n = Number((await trx('plan_sessions').where('week_id', week.id).whereNot('status', 'dropped').count('* as n').first())?.n) + 1;
@@ -388,39 +415,46 @@ export async function planSession(db: Db, userId: string, opts: { extra?: boolea
 			return { state: 'ready', week, session, resumed: false };
 		};
 		if (kind === 'review' && !opts.extra) {
-			const review = await reviewStages(trx, userId, week, size, rules, taken, fit);
+			const review = await reviewStages(trx, userId, week, weakest, size, rules, taken, fit);
 			if (review) return save(review);
 		}
 
 		const stages: Stage[] = [];
 
-		const focusSize = isLong(week.focus) ? Math.ceil(size.focus / 2) : size.focus;
+		const focusSize = isLong(weakest) ? Math.ceil(size.focus / 2) : size.focus;
 		// At least a quarter of the focus stage is minimal pairs, first, when the skill has them: they train the ear for one contrast
 		const pairs: string[] = [];
 		const pairLevels: [number, number] = [Math.max(1, level - 1), Math.min(9, level + 1)];
-		const pairList = await candidates(trx, userId, { families: [week.focus], n: focusSize, levels: pairLevels, formats: ['F8'], random: fit.on }, rules, 60);
+		const pairList = await candidates(trx, userId, { families: [weakest], n: focusSize, levels: pairLevels, formats: ['F8'], random: fit.on }, rules, 60);
 		for (const { c, p } of fit.on ? byFit(pairList, fit, rules) : pairList.map((c) => ({ c, p: null }))) {
 			if (pairs.length >= Math.round(focusSize / 4)) break;
 			if (taken.add(c)) { pairs.push(c.id); if (p != null) fit.p[c.id] = round2(p); }
 		}
-		const focus = [...pairs, ...(await pick(trx, userId, level, [week.focus], focusSize - pairs.length, stretch, taken, rules, isLong(week.focus) ? 4 : 1, fit))];
-		if (focus.length) stages.push({ key: 'focus', family: week.focus, items: focus });
+		const focus = [...pairs, ...(await pick(trx, userId, level, [weakest], focusSize - pairs.length, stretch, taken, rules, isLong(weakest) ? 4 : 1, fit))];
+		if (focus.length) stages.push({ key: 'focus', family: weakest, items: focus });
 
-		const others: string[] = [...(week.review_families || []), ...(week.own_family ? [week.own_family] : [])];
 		// A sound skill this week's misses point at (2 on any day will do here): first in the mix, so it gets a few questions
 		const sounds = [...new Set([...others, ...(await familiesOfLevel(trx, level))])].filter((f) => f.startsWith('D'));
 		const mixNeed = causeRules(rules).mix;
 		const heard = await soundFromCauses(trx, userId, sounds, mixNeed.windowDays, mixNeed);
-		if (heard && heard !== week.focus) others.splice(0, others.length, heard, ...others.filter((f) => f !== heard));
+		if (heard && heard !== weakest) others.splice(0, others.length, heard, ...others.filter((f) => f !== heard));
 		// Yesterday's misses first (lib/level/fixes.ts), each as another question of its spot, in place of usual mix questions
 		const fixMax = Number((rules as any)[`fix_max_${minutes}`]) || rules.fix_max_20;
 		const fixes = await pickFixes(trx, userId, Math.min(fixMax, size.mix), (c) => taken.add(c), rules, fit);
 		const mix: string[] = [...fixes.items];
+		// Answers lost in long audio: short stretches that grow (lib/level/hold.ts), at most half of the mix
+		let hold: { items: string[]; cut: Record<string, Cut> } = { items: [], cut: {} };
+		let step = 0;
+		if (await needsHold(trx, userId, rules)) {
+			step = await holdStep(trx, userId);
+			hold = await pickHold(trx, userId, level, Math.min(HOLD_ITEMS, size.mix - mix.length), HOLD_STEPS[step]!, (c) => taken.add(c), rules.seen_days);
+			mix.push(...hold.items);
+		}
 		for (let i = 0; i < others.length; i++) {
 			const want = Math.ceil((size.mix - mix.length) / (others.length - i));
 			mix.push(...(await pick(trx, userId, level, [others[i]!], want, stretch, taken, rules, isLong(others[i]!) ? 2 : 1, fit)));
 		}
-		if (mix.length) stages.push({ key: 'mix', items: mix, ...(fixes.items.length ? { fix: fixes.of } : {}) });
+		if (mix.length) stages.push({ key: 'mix', items: mix, ...(fixes.items.length ? { fix: fixes.of } : {}), ...(hold.items.length ? { cut: hold.cut, hold: step } : {}) });
 
 		// Today's format first; when it has nothing for this level, the next ones, so the stage is not just dropped
 		const formats: string[] = week.formats || [];

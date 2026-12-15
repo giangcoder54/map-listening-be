@@ -529,7 +529,9 @@ export function registerRunLessonRoutes(router: any, context: any) {
 					if (learned && summary.perfect) await earn('perfect', paid ? COIN.earn.perfectPremium : COIN.earn.perfect, `perfect:${run.lesson_id}`, run.lesson_id);
 					// A lesson done again still pays, much less: the first go of the day, then a little, at most replayLaterMax
 					// a day per lesson (the key holds the count, so two finishes at once pay one)
-					if (first && !first.wanted) {
+					// ... and at most replayDayMax a day over all lessons (the same lessons again and again is not a way to earn)
+					const replayToday = Number((await database('coin_events').where({ user_id: userId, reason: 'replay', day: today }).sum('amount as n').first())?.n) || 0;
+					if (first && !first.wanted && replayToday < COIN.earn.replayDayMax) {
 						const again = await earn('replay', COIN.earn.replay, `replay:${run.lesson_id}:${today}`, run.lesson_id);
 						if (again && !again.wanted) {
 							const later = Number((await database('coin_events').where({ user_id: userId, reason: 'replay', lesson_id: run.lesson_id, day: today }).count('* as n').first())?.n) || 0;

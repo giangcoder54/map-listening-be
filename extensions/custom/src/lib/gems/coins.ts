@@ -17,10 +17,10 @@ import { vnDay } from '../days';
 const DEFAULTS = {
 	earn: {
 		/** A lesson finished the first time, and without a miss; free lessons pay more than Premium ones: free is where Kim cương are earned */
-		/** 40 + 10 since 2026-11-24 (was 70 + 20): ~30 free lessons gave ~2,400 Kim cương, too much against a 100-Kim-cương lesson */
-		lesson: 40, lessonPremium: 30, perfect: 10, perfectPremium: 10,
+		/** 20 + 5 since 2026-12-15: after the free beta the daily path pays ~80 a week and a learner only buys what they want on top (web repo docs/xu-v2-economy.xlsx). Was 40 + 10 from 2026-11-24 (was 70 + 20): ~30 free lessons gave ~2,400 Kim cương, too much against a 100-Kim-cương lesson */
+		lesson: 20, lessonPremium: 15, perfect: 5, perfectPremium: 5,
 		/** A lesson done again: the first go of the day, then a later one, at most `replayLaterMax` a day per lesson */
-		replay: 6, replayLater: 2, replayLaterMax: 3,
+		replay: 6, replayLater: 2, replayLaterMax: 3, replayDayMax: 30,
 		/** Share (%) of a run's answers right without a hint for its lesson Kim cương: a run clicked through on hints pays nothing */
 		learnedPct: 50,
 		review: 10,
@@ -29,10 +29,10 @@ const DEFAULTS = {
 		skillTest: 50,
 		/**
 		 * Extensive / Intensive, a passage finished the first time (never a redo, never by minutes: a reward for time makes
-		 * people leave the audio running). `Good`: >= 80% right (Extensive, and not rated "little") or >= 80% of the sentences
+		 * people leave the audio running). `Good`: >= 80% right (Extensive) or >= 80% of the sentences
 		 * heard at the first check (Intensive). `extensiveLevel`: the Level went up.
 		 */
-		extensive: 10, extensiveGood: 5, extensiveLevel: 20, intensive: 10, intensiveGood: 10,
+		extensive: 5, extensiveGood: 5, extensiveLevel: 20, intensive: 5, intensiveGood: 5,
 	},
 	/** The daily goal reached 7 (14, 21...) days in a row: this many Kim cương more (lib/gems/xp.ts) */
 	goalWeek: 50,

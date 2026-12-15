@@ -6,7 +6,9 @@
  * they are live once loaded, can be edited, rejected or brought back, and never go into a test.
  *
  *   GET    /admin/test-questions               list ?status&family&for&q&page&limit (for = a learner Level's test), plus how full each Level is
- *   GET    /admin/test-questions/:id           one question with its translations
+ *   GET    /admin/test-questions/lines         ?youtube_video_id&start_ms&end_ms the sentences of the video in that stretch (cut from the transcript when not yet): the team ticks the ones that hold the answer
+ *   POST   /admin/test-questions/check         { prompt, options, answer } -> { warnings } (length, opening and give-away of the choices; only warns)
+ *   GET    /admin/test-questions/:id           one question with its translations and the ticked sentence ids (line_ids)
  *   POST   /admin/test-questions               add (pool test: starts as draft; pool practice: live)
  *   PUT    /admin/test-questions/:id           edit
  *   PUT    /admin/test-questions/:id/status    { status: draft | test | retired; practice questions: practice | retired }
@@ -20,6 +22,7 @@ import { randomUUID } from 'crypto';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { sizeOf, stockOf } from '../lib/level/levelTest';
+import { optionWarnings } from '../lib/optionCheck';
 
 const STATUS = ['draft', 'trial', 'test', 'practice', 'retired'];
 const BASE = 'vi-VN';
@@ -86,6 +89,24 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { items, total, page, limit, families, levels } });
 	}));
 
+	/** The sentences of a stretch of a video, for the checklist of a question's answer */
+	const linesIn = async (videoId: string, start: number, end: number) => {
+		await database.raw('SELECT ensure_lines(?::uuid, ?::int, ?::int)', [videoId, start, end]);
+		return database('video_lines').where({ source_video_id: videoId, kind: 'sentence' }).where('end_ms', '>', start).where('start_ms', '<', end)
+			.orderBy('start_ms').select('id', 'start_ms', 'end_ms', 'text');
+	};
+	router.get('/admin/test-questions/lines', staff(async (req: any, res: any) => {
+		const video = await database('source_videos').where('youtube_video_id', String(req.query.youtube_video_id || '').trim()).first('id');
+		const start = Math.round(Number(req.query.start_ms)), end = Math.round(Number(req.query.end_ms));
+		if (!video || !Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 180000) return res.json({ success: true, data: { lines: [] } });
+		return res.json({ success: true, data: { lines: await linesIn(video.id, start, end) } });
+	}));
+
+	router.post('/admin/test-questions/check', staff(async (req: any, res: any) => {
+		const options = list(req.body?.options).map((o) => String(o || '').trim()).filter(Boolean);
+		return res.json({ success: true, data: { warnings: optionWarnings(String(req.body?.prompt || ''), options, Number(req.body?.answer)) } });
+	}));
+
 	router.get('/admin/test-questions/:id', staff(async (req: any, res: any) => {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return missing(res);
@@ -97,11 +118,12 @@ export function registerAdminTestRoutes(router: any, context: any) {
 			if (/^o\d+$/.test(t.key)) l.options[Number(t.key.slice(1))] = t.text;
 			else l[t.key] = t.text;
 		}
-		return res.json({ success: true, data: { ...row, tr } });
+		const line_ids = (await database('question_lines as k').join('video_lines as v', 'v.id', 'k.line_id').where({ 'k.source': 'test_question', 'k.source_id': id }).orderBy('v.start_ms').select('v.id')).map((x: any) => x.id);
+		return res.json({ success: true, data: { ...row, tr, line_ids } });
 	}));
 
 	/** One set of rules for add and edit */
-	const read = async (b: any, practice: boolean): Promise<{ error: string } | { question: any; family: string; level: number }> => {
+	const read = async (b: any, practice: boolean): Promise<{ error: string } | { question: any; family: string; level: number; lineIds: string[] | null }> => {
 		const youtube = String(b.youtube_video_id || '').trim();
 		const video = youtube ? await database('source_videos').where('youtube_video_id', youtube).first('id', 'transcript') : null;
 		if (!video) return { error: 'Video này chưa có trong thư viện (nhập mã YouTube 11 ký tự)' };
@@ -123,22 +145,33 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		if (!(await database('diag_groups').where('code', family).first('code'))) return { error: 'Chọn kỹ năng' };
 		const level = Number(b.level);
 		if (!Number.isInteger(level) || level < 1 || level > 9) return { error: 'Level đoạn nghe từ 1 đến 9' };
-		const heard = String(b.heard || '').trim();
-		if (!heard) return { error: 'Chép câu tiếng Anh chứa đáp án' };
+		// The answer sentences are ticked from the video's own sentences (line_ids); a script that still sends `heard` is matched by the database
+		let lineIds: string[] | null = null;
+		let heard = String(b.heard || '').trim();
+		if (Array.isArray(b.line_ids)) {
+			lineIds = [...new Set(b.line_ids.map(String))] as string[];
+			if (!lineIds.length) return { error: 'Tick ít nhất một câu chứa đáp án' };
+			const rows = lineIds.every((x) => UUID_RE.test(x)) ? await linesIn(video.id, start, end) : [];
+			const picked = rows.filter((l: any) => lineIds!.includes(l.id));
+			if (picked.length !== lineIds.length) return { error: 'Có câu không thuộc đoạn nghe này: tick lại các câu' };
+			heard = picked.map((l: any) => l.text).join(' ');
+		}
+		if (!heard) return { error: 'Tick câu chứa đáp án' };
 		const said = norm(list(video.transcript).filter((c: any) => c.end > start && c.start < end).map((c: any) => c.text).join(' '));
-		if (!said.includes(norm(heard))) return { error: 'Câu chứa đáp án không có trong transcript ở đoạn này (kiểm tra lại mốc giây)' };
+		if (!said.includes(norm(heard)) && !lineIds) return { error: 'Câu chứa đáp án không có trong transcript ở đoạn này (kiểm tra lại mốc giây)' };
 		if (prompt.includes('___')) {
 			const sentence = prompt.split('\n').pop()!.trim().replace(/^"|"$/g, '');
 			const also = options.find((o, i) => i !== answer && hasPhrase(said, sentence.replace('___', o)));
 			if (also) return { error: `Lựa chọn sai “${also}” cũng đúng với lời trong video` };
 		}
-		return { question: { source_video_id: video.id, start_ms: start, end_ms: end, prompt, options: JSON.stringify(options), answer, explain: String(b.explain || '').trim() || null, heard }, family, level };
+		return { question: { source_video_id: video.id, start_ms: start, end_ms: end, prompt, options: JSON.stringify(options), answer, explain: String(b.explain || '').trim() || null, heard }, family, level, lineIds };
 	};
 
 	/** The question, its passage in the test pool, its place in the item index, its translations */
-	const save = async (id: string, isNew: boolean, practice: boolean, b: any, r: { question: any; family: string; level: number }) => database.transaction(async (trx: any) => {
+	const save = async (id: string, isNew: boolean, practice: boolean, b: any, r: { question: any; family: string; level: number; lineIds: string[] | null }) => database.transaction(async (trx: any) => {
 		if (isNew) await trx('test_questions').insert({ id, ...r.question, batch: 'admin' });
 		else await trx('test_questions').where('id', id).update({ ...r.question, date_updated: trx.fn.now() });
+		if (r.lineIds) await trx.raw(`SELECT set_question_lines('test_question', ?::uuid, ARRAY(SELECT jsonb_array_elements_text(?::jsonb)::uuid), false)`, [id, JSON.stringify(r.lineIds)]);
 		const { source_video_id, start_ms, end_ms } = r.question;
 		const [passage] = await trx('learn_passages').insert({ source_video_id, start_ms, end_ms, level: r.level, pool: practice ? 'practice' : 'test' })
 			.onConflict(['source_video_id', 'start_ms', 'end_ms']).merge(['level', 'pool']).returning('id');

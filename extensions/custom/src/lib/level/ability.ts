@@ -21,7 +21,10 @@ export type LevelRules = {
 	bar_full_at: number; bar_cap: number
 	seen_days: number; stretch_share: number; 
 	gems_stage: number; gems_session: number; gems_test: number; gems_level_up: number
-	extra_price: number; retake_price: number; pass_total: number; pass_skill: number
+	/** Share (%) of a stage / session / test answered right for its Kim cương to be paid: answering at random pays nothing */
+	gems_min_pct: number
+	/** extra_price: one more session today; buy_price: a missed session of this week; retake_price: last week's test */
+	extra_price: number; buy_price: number; retake_price: number; pass_total: number; pass_skill: number
 	/** 1: a skipped weekly test means no new lessons the week after. Off until the pages can offer the bought test */
 	lock_skipped_test: number
 	/** A weekly-test question can come back to the same learner after this many days (they no longer remember it) */
@@ -50,8 +53,8 @@ export const DEFAULT_LEVEL_RULES: LevelRules = {
 	forget_after_days: 21, forget_per_week: 0.1, forget_max: 0.5,
 	bar_full_at: 80, bar_cap: 95,
 	seen_days: 30, stretch_share: 0.2, 
-	gems_stage: 3, gems_session: 5, gems_test: 30, gems_level_up: 100,
-	extra_price: 10, retake_price: 50, pass_total: 80, pass_skill: 70,
+	gems_stage: 2, gems_session: 4, gems_test: 25, gems_level_up: 100, gems_min_pct: 50,
+	extra_price: 60, buy_price: 40, retake_price: 60, pass_total: 80, pass_skill: 70,
 	lock_skipped_test: 0, test_reuse_days: 70,
 	cause_min: 3, cause_days: 2, cause_window_days: 14, cause_mix_min: 2, cause_mix_days: 7,
 	fix_on: 1, fix_tries: 3, fix_expire_days: 14, fix_max_20: 3, fix_max_25: 4, fix_max_30: 5,

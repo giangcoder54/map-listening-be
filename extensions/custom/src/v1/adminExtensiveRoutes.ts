@@ -72,13 +72,12 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 				l.video_title, l.channel_name, l.youtube_video_id, l.thumbnail_url,
 				(SELECT count(*)::int FROM el_segments s WHERE s.lesson_id = l.id) AS parts,
 				(SELECT count(*)::int FROM el_questions q WHERE q.lesson_id = l.id) AS questions,
-				st.plays, st.ratio, st.subs, st.little, l.full_count
+				st.plays, st.ratio, st.subs, l.full_count
 			FROM l
 			LEFT JOIN LATERAL (
 				SELECT count(*)::int AS plays,
 					round(avg(CASE WHEN a.total > 0 THEN a.right_count::numeric / a.total END), 2) AS ratio,
-					count(*) FILTER (WHERE a.subs_used)::int AS subs,
-					count(*) FILTER (WHERE a.self_rating = 'little')::int AS little
+					count(*) FILTER (WHERE a.subs_used)::int AS subs
 				FROM el_attempts a WHERE a.lesson_id = l.id AND a.finished_at IS NOT NULL
 			) st ON true
 			ORDER BY ${order}`, params)) as any;

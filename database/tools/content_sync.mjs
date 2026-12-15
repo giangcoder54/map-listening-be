@@ -27,6 +27,8 @@ const TABLES = [
 	'el_lessons', 'el_segments', 'el_questions', 'el_notes', 'el_vocab', 'el_translations', 'el_line_subs',
 	'il_lessons', 'il_sentences', 'il_translations', 'il_vocab',
 	'phrases', 'phrases_translations', 'phrase_clips', 'practice_videos',
+	// Where each question's answer is spoken (2027-03-05): lines first, then the questions that point at them
+	'question_lines',
 	'review_quotes', 'review_quote_translations', 'dyk_cards', 'dyk_translations',
 	// Level system content (2026-12-12): questions of the listening / weekly test, clip questions, clips hidden from the bank
 	'listening_clip_questions', 'practice_hidden_clips', 'test_questions', 'test_question_translations',
@@ -188,7 +190,18 @@ end $do$;`)
     order by k.start_ms limit 1)
   from video_lines o
   where o.id = s.line_id and o.kind = 'sentence' and o.source_video_id in (${list}) and o.id not in (select id from _keep);`)
+		// A line that holds a question's answer cannot go while the question points at it: those rows are dropped here and
+		// local's own rows for the same questions are put back once the lines are in place
+		const localQl = query(LOCAL, `select to_jsonb(k) from question_lines k join video_lines l on l.id = k.line_id where l.source_video_id in (${list});`).map(l => JSON.parse(l))
+		out.push(`delete from question_lines where line_id in (select id from video_lines where kind = 'sentence' and source_video_id in (${list}) and id not in (select id from _keep));`)
 		out.push(`delete from video_lines where kind = 'sentence' and source_video_id in (${list}) and id not in (select id from _keep);`)
+		if (localQl.length) {
+			const keys = [...new Map(localQl.map(r => [r.source + r.source_id, { source: r.source, source_id: r.source_id }])).values()]
+			out.push(`delete from question_lines k using jsonb_populate_recordset(null::question_lines, ${literal(keys)}::jsonb) o where k.source = o.source and k.source_id = o.source_id;`)
+			for (let i = 0; i < localQl.length; i += 500) {
+				out.push(`insert into question_lines select * from jsonb_populate_recordset(null::question_lines, ${literal(localQl.slice(i, i + 500))}::jsonb) on conflict do nothing;`)
+			}
+		}
 		for (let i = 0; i < localTr.length; i += 500) {
 			out.push(`insert into video_line_translations (${names(trCols)}) select ${names(trCols)} from jsonb_populate_recordset(null::video_line_translations, ${literal(localTr.slice(i, i + 500))}::jsonb)
   on conflict (line_id, languages_code) do update set ${upd(trCols)};`)

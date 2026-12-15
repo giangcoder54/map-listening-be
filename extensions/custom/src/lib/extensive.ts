@@ -2,13 +2,13 @@
  * Extensive Listening (database/migrations/2026-11-17_extensive_listening.sql).
  *
  * A lesson is a range of a library video cut in parts; after each part one or two quick
- * questions on the main idea, at the end the "listen for" question again and a self rating.
+ * questions on the main idea, at the end the "listen for" question again.
  * Each answer is checked at once (the learner can replay the line the answer is in).
  *
  * The learner's Level (1..10, the scale of video_tags) moves after each finished lesson:
  *   up    the last UP_AFTER finished lessons at the learner's Level or above were all "good"
- *         (>= 80% right and not rated "little")
- *   down  a lesson at the learner's Level or below went badly (< 50% right, or rated "little")
+ *         (>= 80% right)
+ *   down  a lesson at the learner's Level or below went badly (< 50% right)
  * The first Level comes from the placement test when there is one (A2 2, B1 4, B2 6, C1 8),
  * else DEFAULT_LEVEL.
  */
@@ -22,8 +22,6 @@ export const EL = {
 	xpAgain: 5,
 };
 export const PLACEMENT_LEVEL: Record<string, number> = { A2: 2, B1: 4, B2: 6, C1: 8 };
-export const SELF_RATINGS = ['most', 'half', 'little'] as const;
-export type SelfRating = (typeof SELF_RATINGS)[number];
 
 export type Cue = { text: string; start: number; end: number };
 
@@ -36,8 +34,8 @@ export function linesIn(transcript: unknown, from: number, to: number): Cue[] {
 		.filter((c) => c.text);
 }
 
-export const isGood = (ratio: number, rating: SelfRating | null) => ratio >= EL.goodRatio && rating !== 'little';
-export const isBad = (ratio: number, rating: SelfRating | null) => ratio < EL.badRatio || rating === 'little';
+export const isGood = (ratio: number) => ratio >= EL.goodRatio;
+export const isBad = (ratio: number) => ratio < EL.badRatio;
 
 /** The one Level of a learner: from the listening test, moved by the weekly test (learner_profile). null: not tested */
 export async function testedLevelOf(database: any, userId: string): Promise<number | null> {
@@ -64,15 +62,15 @@ async function ownRowOf(database: any, userId: string) {
 }
 
 /** -1, 0 or +1 for the learner's Level after `attemptId` (already finished) */
-export async function moveAfter(trx: any, userId: string, level: number, attempt: { id: string; level: number; ratio: number; rating: SelfRating | null }) {
-	if (attempt.level <= level && isBad(attempt.ratio, attempt.rating)) return level > 1 ? -1 : 0;
+export async function moveAfter(trx: any, userId: string, level: number, attempt: { id: string; level: number; ratio: number }) {
+	if (attempt.level <= level && isBad(attempt.ratio)) return level > 1 ? -1 : 0;
 	if (attempt.level < level || level >= 9) return 0;
 	const recent = await trx('el_attempts')
-		.select('right_count', 'total', 'self_rating', 'level')
+		.select('right_count', 'total', 'level')
 		.where('user_id', userId).where('kind', 'first').whereNotNull('finished_at').where('level', '>=', level)
 		.orderBy('finished_at', 'desc').limit(EL.upAfter);
 	if (recent.length < EL.upAfter) return 0;
-	return recent.every((r: any) => isGood(r.total ? r.right_count / r.total : 0, r.self_rating)) ? 1 : 0;
+	return recent.every((r: any) => isGood(r.total ? r.right_count / r.total : 0)) ? 1 : 0;
 }
 
 export const thumbOf = (r: { thumbnail_url?: string | null; youtube_video_id: string }) => r.thumbnail_url || `https://i.ytimg.com/vi/${r.youtube_video_id}/hqdefault.jpg`;

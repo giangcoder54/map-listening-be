@@ -10,10 +10,11 @@ import { dueWords, keepWord, pickWords } from './levelWords';
 import { CoinError, earnCoins, spend } from '../gems/coins';
 import { freeBeta } from '../growth/growthConfig';
 import { vnDay } from '../days';
-import { dayKind, isPaid, planSession, sweepSessions, weekStartOf, type Stage } from './planner';
+import { dayKind, focusOf, isPaid, planSession, sweepSessions, weekStartOf, type Stage } from './planner';
 import { LevelError, familyNames, questionsOf } from './levelQuestions';
 import { answerLines, proofLines } from '../answerLines';
 import { saveFound } from './causes';
+import { mistakeRows } from './mistakes';
 import { buyOffer, closeExpired, placementOffer, testState, windowTimes } from './levelTest';
 
 type Db = any;
@@ -26,6 +27,8 @@ const MINUTES: Record<Stage['key'], number> = { review: 3, words: 4, focus: 7, m
 
 const gemsOf = async (db: Db, userId: string) => Number((await db('user_xp').where('user_id', userId).first('coins'))?.coins) || 0;
 const stagesOf = (session: any): Stage[] => (typeof session.stages === 'string' ? JSON.parse(session.stages) : session.stages) || [];
+/** The skill this session works on (lib/level/planner.ts focusOf); a session without a focus stage has the week's */
+const focusIn = (stages: Stage[], week: { focus: string }) => stages.find((s) => s.key === 'focus')?.family ?? week.focus;
 const addDays = (day: string, n: number) => new Date(new Date(`${day}T00:00:00Z`).getTime() + n * 86_400_000).toISOString().slice(0, 10);
 
 type WeekDay = { date: string; kind: 'session' | 'review' | 'test' | 'self'; state: 'done' | 'missed' | 'todo'; today: boolean; price?: number };
@@ -75,28 +78,37 @@ export async function today(db: Db, userId: string, lang: string) {
 	const rules = await loadLevelRules(db);
 	const price = freeBeta() ? 0 : rules.extra_price;
 	const paid = new Set(before.filter((s) => s.status === 'missed' && isPaid(s)).map((s) => s.day_text));
-	const days = weekDays(weekStart, now, new Set(finished.map((s) => s.day_text)), state.submitted, (date) => (locked ? undefined : paid.has(date) ? 0 : price));
+	const buyPrice = freeBeta() ? 0 : rules.buy_price;
+	const days = weekDays(weekStart, now, new Set(finished.map((s) => s.day_text)), state.submitted, (date) => (locked ? undefined : paid.has(date) ? 0 : buyPrice));
 	const bar = Number(profile.bar) || 0;
 	let out = null;
 	if (session) {
 		const stages = stagesOf(session);
 		const week = await db('plan_weeks').where('id', session.week_id).first('focus');
-		const name = await familyNames(db, lang);
 		const main = stages.find((s) => s.key === 'main');
 		const title = main ? (await questionsOf(db, main.items.slice(0, 1), lang)).get(main.items[0]!)?.title ?? '' : '';
 		const scale = (Number(session.minutes) || 20) / 20;
 		// The words stage first reviews up to WORD_REVIEW old words that are due (the page asks GET /daily-review?kinds=word)
 		const due = await dueWords(db, userId);
+		const focus = focusIn(stages, week);
+		const parts = await partsOf(db, stages);
+		const rows = await mistakeRows(db, userId, profile.level, [...new Set([focus, ...parts.filter((x) => x.code !== HOLD).map((x) => x.code)])], lang, rules);
+		const rowOf = (code: string) => rows.find((r) => r.code === code);
 		out = {
 			id: session.id,
-			focus: name(week.focus),
+			focus: rowOf(focus)!.name,
+			/** the mistake worked on: how often the learner hears it right now, and what it needs */
+			mistake: { ...rowOf(focus)!, target: rules.bar_full_at },
 			/** the Friday review */
 			review: stages.some((s) => s.weekly),
 			// how far into the session: a closed stage counts whole
 			total: stages.reduce((n, s) => n + s.items.length, 0),
 			answered: stages.reduce((n, s) => n + (s.done_at ? s.items.length : s.items.filter((i) => s.answers?.[i]).length), 0),
 			// an empty title: the page writes the stage's own name
-			stages: stages.map((s) => ({ kind: kindOf(s.key), title: s.key === 'focus' ? name(s.family!) : s.key === 'main' ? title : '', minutes: (s.key === 'words' && !s.items.length ? 0 : Math.round(MINUTES[s.key] * scale)) + (s.key === 'words' && !s.done_at ? Math.ceil(due * 0.4) : 0), done: !!s.done_at })),
+			stages: stages.map((s) => ({ kind: kindOf(s.key), title: s.key === 'focus' ? rowOf(focus)!.name : s.key === 'main' ? title : '', format: s.format ?? null, count: s.key === 'words' && !s.done_at ? s.items.length + due : s.items.length,
+				// the mix, mistake by mistake; 'memory' = the short stretches of lib/level/hold.ts (the page has its name)
+				parts: s.key === 'mix' ? parts.map((x) => ({ code: x.code, name: rowOf(x.code)?.name ?? '', percent: rowOf(x.code)?.percent ?? null, count: x.count })) : [],
+				minutes: (s.key === 'words' && !s.items.length ? 0 : Math.round(MINUTES[s.key] * scale)) + (s.key === 'words' && !s.done_at ? Math.ceil(due * 0.4) : 0), done: !!s.done_at })),
 		};
 	}
 	const [buy, placement] = await Promise.all([buyOffer(db, userId, profile.level), placementOffer(db, userId, profile.level)]);
@@ -108,11 +120,27 @@ export async function today(db: Db, userId: string, lang: string) {
 		locked,
 		test: { opens_at, state: state.open ? 'open' : state.submitted ? 'done' : 'upcoming', no_questions: state.noQuestions },
 		extra_price: price,
+		/** what the paid things cost once the free beta ends (the pages show it while they are free) */
+		prices: { extra: rules.extra_price, buy: rules.buy_price },
 		/** last week's test, to be bought (Monday to Wednesday) */
 		buy,
 		/** the level may be wrong (first 4 weeks) */
 		placement,
 	};
+}
+
+const HOLD = 'memory';
+/** What the mix stage works on and how many questions each, most first */
+async function partsOf(db: Db, stages: Stage[]): Promise<{ code: string; count: number }[]> {
+	const mix = stages.find((s) => s.key === 'mix');
+	if (!mix?.items.length) return [];
+	const family = new Map<string, string>((await db('learn_items').whereIn('id', mix.items).select('id', 'family')).map((i: any) => [i.id, i.family as string]));
+	const count = new Map<string, number>();
+	for (const id of mix.items) {
+		const code = mix.cut?.[id] ? HOLD : family.get(id);
+		if (code) count.set(code, (count.get(code) ?? 0) + 1);
+	}
+	return [...count].map(([code, n]) => ({ code, count: n })).sort((a, b) => b.count - a.count);
 }
 
 async function own(db: Db, userId: string, id: string, lock = false) {
@@ -123,21 +151,25 @@ async function own(db: Db, userId: string, id: string, lock = false) {
 }
 
 /** Where the learner stood before the session, for its end screen */
-async function stateNow(db: Db, userId: string, weekId: string) {
+async function stateNow(db: Db, userId: string, focus: string) {
 	const profile = await db('learner_profile').where('user_id', userId).first('level', 'bar');
-	const week = await db('plan_weeks').where('id', weekId).first('focus');
 	const level = profile?.level ?? 5;
 	// every skill of the level too: the bar is their mean, so the end screen can show which one moved it
-	const all = await skillsOf(db, userId, level, [...new Set([week.focus, ...(await familiesOfLevel(db, level))])]);
+	const all = await skillsOf(db, userId, level, [...new Set([focus, ...(await familiesOfLevel(db, level))])]);
 	const skills: Record<string, number> = Object.fromEntries(all.map((s) => [s.family, s.percent]));
-	return { bar: Number(profile?.bar) || 0, skill: skills[week.focus]!, skills, at: new Date().toISOString() };
+	return { bar: Number(profile?.bar) || 0, skill: skills[focus]!, skills, at: new Date().toISOString() };
 }
 
 export async function getSession(db: Db, userId: string, id: string, lang: string) {
 	const session = await own(db, userId, id);
-	if (!session.start_state) await db('plan_sessions').where('id', id).update({ start_state: JSON.stringify(await stateNow(db, userId, session.week_id)) });
 	const stages = stagesOf(session);
+	if (!session.start_state) {
+		const week = await db('plan_weeks').where('id', session.week_id).first('focus');
+		await db('plan_sessions').where('id', id).update({ start_state: JSON.stringify(await stateNow(db, userId, focusIn(stages, week))) });
+	}
 	const questions = await questionsOf(db, stages.flatMap((s) => s.items), lang);
+	// only a short stretch of these is played (lib/level/hold.ts)
+	for (const s of stages) for (const [item, cut] of Object.entries(s.cut ?? {})) { const q = questions.get(item); if (q) Object.assign(q, cut); }
 	const name = await familyNames(db, lang);
 	const said = await answerLines(db, [...questions.values()], lang);
 	const proof = await proofLines(db, [...questions.values()], said, lang);
@@ -149,10 +181,11 @@ export async function getSession(db: Db, userId: string, id: string, lang: strin
 			return {
 				kind: kindOf(s.key),
 				title: s.key === 'focus' ? name(s.family!) : s.key === 'main' ? list[0]?.title ?? '' : '',
+				format: s.format ?? null,
 				done: !!s.done_at,
 				// a new word's sentence is shown on its card (and read aloud when it has no video)
 				// fix: a stand-in for yesterday's miss, tagged "Yesterday's slip" on the page
-				questions: list.map(({ family, line, title, ...q }) => ({ ...q, ...(q.word ? { line } : {}), said: said.get(q.id) ?? null, proof: proof.get(q.id) ?? null, answered: !!s.answers?.[q.id], ...(s.fix?.[q.id] ? { fix: true } : {}) })),
+				questions: list.map(({ family, line, title, ...q }) => ({ ...q, ...(q.word ? { line } : {}), ...(s.key === 'mix' ? { mistake: { code: s.cut?.[q.id] ? HOLD : family, name: s.cut?.[q.id] ? '' : name(family) } } : {}), said: said.get(q.id) ?? null, proof: proof.get(q.id) ?? null, answered: !!s.answers?.[q.id], ...(s.fix?.[q.id] ? { fix: true } : {}) })),
 			};
 		}),
 	};
@@ -178,6 +211,32 @@ export async function reportQuestion(db: Db, userId: string, id: string, body: {
 		question: String(q?.word || q?.prompt || (q?.typed ? `${q.typed.before}___${q.typed.after}` : '')).slice(0, 1000),
 		answer: String(answer).slice(0, 500),
 		video_id: String(q?.video_id || ''), start_ms: Math.round(Number(q?.start) || 0),
+	});
+}
+
+/**
+ * "Skip this question", offered once it has been reported: it leaves the stage, so it is neither right nor wrong and
+ * moves no skill. A new word still joins "My words", except when the report says the answer itself is wrong.
+ * An answered question keeps its answer (the page only drops the steps left).
+ */
+export async function skipQuestion(db: Db, userId: string, id: string, body: { question_id?: unknown }) {
+	const itemId = String(body.question_id || '');
+	await db.transaction(async (trx: Db) => {
+		const session = await own(trx, userId, id, true);
+		if (session.status !== 'active') throw new LevelError(409, 'SESSION_CLOSED');
+		const stages = stagesOf(session);
+		// sent twice: already gone
+		if (stages.some((s) => s.skipped?.includes(itemId))) return;
+		const stage = stages.find((s) => s.items.includes(itemId));
+		if (!stage) throw new LevelError(404, 'NOT_IN_SESSION');
+		const reports: { issue: string }[] = await trx('level_issues').where({ item_id: itemId, user_id: userId }).select('issue');
+		if (!reports.length) throw new LevelError(409, 'NOT_REPORTED');
+		if (stage.answers?.[itemId]) return;
+		const item = await trx('learn_items').where('id', itemId).first('id');
+		if (!item && !reports.some((r) => r.issue === 'wrong_answer')) await keepWord(trx, userId, itemId);
+		stage.items = stage.items.filter((x) => x !== itemId);
+		stage.skipped = [...(stage.skipped ?? []), itemId];
+		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
 	});
 }
 
@@ -217,8 +276,9 @@ export async function saveAnswer(db: Db, userId: string, id: string, body: { que
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
 		// A new word says nothing about the learner's ear: it only joins their word list, to be reviewed
 		if (!item) { await keepWord(trx, userId, itemId); return; }
+		// A shortened stretch (lib/level/hold.ts) is easier than the question's difficulty says: it moves no skill.
 		// a stand-in for yesterday's miss settles that miss (lib/level/fixes.ts)
-		await recordAnswers(trx, userId, [{ item: { source: item.source, sourceId: item.source_id, key: item.source_key }, right, assisted: slow || stage.key === 'review', fixes: stage.fix?.[itemId] }]);
+		await recordAnswers(trx, userId, [{ item: { source: item.source, sourceId: item.source_id, key: item.source_key }, right, assisted: slow || stage.key === 'review' || !!stage.cut?.[itemId], fixes: stage.fix?.[itemId] }]);
 	});
 }
 
@@ -272,7 +332,7 @@ async function closeStages(trx: Db, userId: string, session: any) {
 		s.total = ids.length;
 		s.right = ids.filter((x) => s.answers![x]!.right).length;
 		changed = true;
-		if (ids.length && !stages.some((x) => x.extra)) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_stage, dedupe: `level:${session.id}:stage:${i}` });
+		if (ids.length && s.right * 100 >= ids.length * rules.gems_min_pct && !stages.some((x) => x.extra)) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_stage, dedupe: `level:${session.id}:stage:${i}` });
 	}
 	if (changed) {
 		await trx('plan_sessions').where('id', session.id).update({ stages: JSON.stringify(stages), position: stages.filter((s) => s.done_at).length, last_at: trx.fn.now() });
@@ -298,7 +358,10 @@ export async function finishSession(db: Db, userId: string, id: string, lang: st
 		const stages = await closeStages(trx, userId, session);
 		if (stages.some((s) => !s.done_at)) throw new LevelError(409, 'STAGE_NOT_DONE');
 		const rules = await loadLevelRules(trx);
-		if (!stages.some((s) => s.extra)) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_session, dedupe: `level:${id}:done` });
+		// Paid only for a session really worked: at least gems_min_pct of its answers right
+		const answered = stages.reduce((n, s) => n + (s.total ?? 0), 0);
+		const right = stages.reduce((n, s) => n + (s.right ?? 0), 0);
+		if (!stages.some((s) => s.extra) && answered > 0 && right * 100 >= answered * rules.gems_min_pct) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_session, dedupe: `level:${id}:done` });
 		await trx('plan_sessions').where('id', id).update({ status: 'finished', finished_at: trx.fn.now(), last_at: trx.fn.now() });
 		// faster or longer audio next time, or a step back (lib/level/reach.ts)
 		await updateReach(trx, userId, rules);
@@ -307,11 +370,13 @@ export async function finishSession(db: Db, userId: string, id: string, lang: st
 	const session = await own(db, userId, id);
 	const rules = await loadLevelRules(db);
 	const week = await db('plan_weeks').where('id', session.week_id).first('focus', 'level');
-	const after = await stateNow(db, userId, session.week_id);
+	const stages = stagesOf(session);
+	const focus = focusIn(stages, week);
+	const after = await stateNow(db, userId, focus);
 	const before = session.start_state ?? after;
+	const level = Number((await db('learner_profile').where('user_id', userId).first('level'))?.level) || week.level;
 	const name = await familyNames(db, lang);
 	const gems = await db('coin_events').where('user_id', userId).where('dedupe_key', 'like', `level:${id}:%`).sum('amount as n').first();
-	const stages = stagesOf(session);
 	const now = vnDay();
 	const nextDay = addDays(now, 1);
 	const next = dayKind(nextDay);
@@ -329,7 +394,7 @@ export async function finishSession(db: Db, userId: string, id: string, lang: st
 	return {
 		number: session.n,
 		gems: Number(gems?.n) || 0,
-		skill: { name: name(week.focus), before: before.skill, after: after.skill },
+		skill: { name: name(focus), before: before.skill, after: after.skill },
 		level: week.level,
 		bar: { before: before.bar, after: after.bar },
 		skills,
@@ -337,9 +402,10 @@ export async function finishSession(db: Db, userId: string, id: string, lang: st
 		total: stages.reduce((n, s) => n + Object.keys(s.answers || {}).length, 0),
 		test_between: test ? Math.round(Number(test.percent)) : null,
 		heard: heard ? { video_id: heard.video_id, start: heard.start, end: heard.end, burned: heard.burned, text: heard.line! } : null,
-		tomorrow: next ? { title: name(week.focus), minutes: session.minutes, review: next === 'review' } : null,
+		tomorrow: next ? { title: name((await focusOf(db, userId, level, rules, { focus })).focus), minutes: session.minutes, review: next === 'review' } : null,
 		more,
 		extra_price: freeBeta() ? 0 : rules.extra_price,
+		prices: { extra: rules.extra_price },
 	};
 }
 
@@ -378,8 +444,8 @@ export async function buySession(db: Db, userId: string, date: unknown): Promise
 		if (!stages.length) throw new LevelError(409, 'NOTHING_LEFT');
 		if (isPaid(plan.session)) return { id: plan.session.id };
 		const rules = await loadLevelRules(trx);
-		if (!freeBeta() && rules.extra_price > 0) {
-			try { await spend(trx, userId, rules.extra_price, 'unlock', `level:buy:${plan.session.id}`, null, vnDay()); }
+		if (!freeBeta() && rules.buy_price > 0) {
+			try { await spend(trx, userId, rules.buy_price, 'unlock', `level:buy:${plan.session.id}`, null, vnDay()); }
 			catch (e) { if (e instanceof CoinError) throw new LevelError(409, e.code); throw e; }
 		}
 		stages[0]!.extra = true;

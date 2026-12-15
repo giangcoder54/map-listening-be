@@ -13,7 +13,8 @@
  *   GET /free-beta   public: { on, until } while every paid lesson is open to all (lib/growth/growthConfig.ts freeBeta)
  */
 import { COIN, CoinError, walletOf } from '../lib/gems/coins';
-import { freeBetaState, gemsOn, siteOrigin, type GemsFeature } from '../lib/growth/growthConfig';
+import { isStaff } from '../lib/staff';
+import { freeBeta, freeBetaState, gemsOn, siteOrigin, type GemsFeature } from '../lib/growth/growthConfig';
 import { BASE_LANG, langOf } from '../lib/extensive';
 import { levelOf } from '../lib/gems/xp';
 import { CardError, answerTruth, cardsState, claimRecovery, drawCard, skipDare } from '../lib/cards';
@@ -154,7 +155,8 @@ export function registerGemsRoutes(router: any, context: any) {
 	// ── P4: top-up ────────────────────────────────────────────────────────────────────────────
 	router.get('/xu/packs', async (req: any, res: any) => {
 		try {
-			if (!gemsOn('purchase', req.accountability)) return res.json({ success: true, data: { on: false, packs: [] } });
+			// While every lesson is free there is nothing to buy: the packs are off for learners (staff still test the payment)
+			if (!gemsOn('purchase', req.accountability) || (freeBeta() && !isStaff(req.accountability))) return res.json({ success: true, data: { on: false, packs: [] } });
 			// country: the IP's country (or the one saved on the learner) so the page picks VND or USD
 			const userId = req.accountability?.user || null;
 			const country = guessCountry(req) ?? (userId ? await countryOf(database, userId).catch(() => null) : null);
@@ -166,6 +168,7 @@ export function registerGemsRoutes(router: any, context: any) {
 	});
 
 	router.post('/coins/orders', learner('purchase', async (req, res, userId) => {
+		if (freeBeta() && !isStaff(req.accountability)) return res.status(403).json({ success: false, code: 'PURCHASE_OFF' });
 		const pack = await database('xu_packs').where({ code: String(req.body?.pack_code || ''), active: true }).first();
 		if (!pack) return res.status(404).json({ success: false, code: 'NO_PACK' });
 		// The very first top-up of an account gets the pack's first_mult (lib/gems/gemOrders.ts decides again when it is paid)

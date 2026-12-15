@@ -756,7 +756,9 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			});
 			xp = won.xp;
 			// Kim cương: the first finish of a passage (COIN.earn.intensive), more when most sentences were heard at the first check
-			if (first) {
+			// Paid only when most of the passage's sentences were checked: finishing an untouched passage pays nothing
+			const inLesson = Number((await database('il_sentences_v').where('lesson_id', a.lesson_id).count('* as n').first())?.n) || 0;
+			if (first && inLesson > 0 && sentences.size * 100 >= inLesson * 80) {
 				const list = [...sentences.values()];
 				const heard = list.filter((s) => s.r1 != null && s.total > 0 && s.r1 / s.total >= IL.rightRatio).length;
 				const good = list.length > 0 && heard * 100 >= list.length * 80;

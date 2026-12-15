@@ -2,12 +2,14 @@
  * The Level path (web repo src/services/levelService.ts is the contract). Signed-in learners only.
  *
  *   GET  /level/today
+ *   GET  /level/mistakes             the learner's mistakes in numbers (lib/level/mistakes.ts)
  *   GET  /level/session/:id
  *   POST /level/session/:id/answer   { question_id, option_id, listens, slow }   again with { question_id, found }: a missed meaning question found at a replay step
  *   POST /level/session/:id/stage    { stage }
  *   POST /level/session/:id/finish
  *   POST /level/session/:id/feel     { feel: easy | ok | hard }
  *   POST /level/session/:id/issue    { question_id, issue, comment?, typed? }  report a problem
+ *   POST /level/session/:id/skip     { question_id }  leave out a question the learner reported
  *   POST /level/extra                one more session today, paid
  *   POST /level/buy      { date }    the session of an earlier day of this week, paid
  *   POST /level/move-down            the learner agrees the level is too high
@@ -21,8 +23,10 @@
 import { UUID_RE } from '../lib/lessons';
 import { langOf } from '../lib/extensive';
 import { LevelError } from '../lib/level/levelQuestions';
-import { buySession, extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, today } from '../lib/level/levelSession';
+import { buySession, extraSession, finishSession, getSession, knownWord, reportQuestion, saveAnswer, saveFeel, saveStage, skipQuestion, today } from '../lib/level/levelSession';
+import { mistakes } from '../lib/level/mistakes';
 import { saveElFound, saveIlLabels } from '../lib/level/causes';
+import { saveLookup } from '../lib/level/lookups';
 import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/level/levelTest';
 
 export function registerLevelRoutes(router: any, context: any) {
@@ -44,6 +48,7 @@ export function registerLevelRoutes(router: any, context: any) {
 	const id = (req: any) => String(req.params.id);
 
 	router.get('/level/today', route('today', (u, _req, lang) => today(database, u, lang)));
+	router.get('/level/mistakes', route('mistakes', (u, _req, lang) => mistakes(database, u, lang)));
 	router.get('/level/session/:id', route('session', (u, req, lang) => getSession(database, u, id(req), lang)));
 	router.post('/level/session/:id/answer', route('answer', (u, req) => saveAnswer(database, u, id(req), req.body || {})));
 	router.post('/level/session/:id/known', route('known word', (u, req, lang) => knownWord(database, u, id(req), req.body || {}, lang)));
@@ -51,11 +56,13 @@ export function registerLevelRoutes(router: any, context: any) {
 	router.post('/level/session/:id/finish', route('finish', (u, req, lang) => finishSession(database, u, id(req), lang)));
 	router.post('/level/session/:id/feel', route('feel', (u, req) => saveFeel(database, u, id(req), req.body?.feel)));
 
+	router.post('/level/session/:id/skip', route('skip', (u, req) => skipQuestion(database, u, id(req), req.body || {})));
 	router.post('/level/session/:id/issue', route('issue', (u, req) => reportQuestion(database, u, id(req), req.body || {})));
 
 	router.post('/level/extra', route('extra', (u) => extraSession(database, u)));
 	router.post('/level/buy', route('buy', (u, req) => buySession(database, u, req.body?.date)));
 	router.post('/level/found', route('found', (u, req) => saveElFound(database, u, req.body)));
+	router.post('/level/lookup', route('lookup', (u, req) => saveLookup(database, u, req.body)));
 	router.post('/level/il-labels', route('il labels', (u, req) => saveIlLabels(database, u, req.body)));
 	router.post('/level/move-down', route('move down', (u) => moveDown(database, u)));
 	router.post('/level/test/skip', route('test skip', (u, _req, lang) => skipTest(database, u, lang)));

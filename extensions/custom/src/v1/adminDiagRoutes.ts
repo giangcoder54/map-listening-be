@@ -118,7 +118,7 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.is_right) AS right_n,
 			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.option_id IS NULL) AS skipped,
 			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.slow_is_right) AS slow_saved
-			FROM diag_items i LEFT JOIN il_sentences s ON s.id = i.il_sentence_id LEFT JOIN il_lessons l ON l.id = s.lesson_id LEFT JOIN source_videos sv ON sv.id = l.source_video_id WHERE i.form_id = ? ORDER BY i.sort`, [id])).rows;
+			FROM diag_items i LEFT JOIN il_sentences_v s ON s.id = i.il_sentence_id LEFT JOIN il_lessons l ON l.id = s.lesson_id LEFT JOIN source_videos sv ON sv.id = l.source_video_id WHERE i.form_id = ? ORDER BY i.sort`, [id])).rows;
 		const opts = items.length ? await database('diag_options').whereIn('item_id', items.map((i: any) => i.id)).orderBy('sort') : [];
 		const picks = items.length ? (await database.raw(`SELECT option_id, count(*)::int AS n FROM diag_answers WHERE item_id = ANY(?::uuid[]) AND option_id IS NOT NULL GROUP BY option_id`, [items.map((i: any) => i.id)])).rows : [];
 		const pickOf = new Map(picks.map((p: any) => [p.option_id, p.n]));
@@ -128,7 +128,7 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 
 	/** The sentence an item plays: a lesson's short id and the sentence number in it */
 	const sentenceOf = async (lessonKey: string, n: number) => {
-		const s = await database('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id').where({ 'l.short_id': lessonKey, 's.n': n }).first('s.id', 's.text');
+		const s = await database('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').where({ 'l.short_id': lessonKey, 's.n': n }).first('s.id', 's.text');
 		return s || null;
 	};
 	const readItem = async (b: any) => {
@@ -191,7 +191,7 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 	router.get('/admin/diag/groups', staff(async (_req: any, res: any) => {
 		const groups = await database('diag_groups').orderBy([{ column: 'sort' }]);
 		const tr = await database('diag_group_translations');
-		return res.json({ success: true, data: groups.map((g: any) => ({ ...g, tr: Object.fromEntries(tr.filter((t: any) => t.group_code === g.code).map((t: any) => [t.lang, { name: t.name, short: t.short, advice: t.advice, example: t.example, methods: t.methods }])) })) });
+		return res.json({ success: true, data: groups.map((g: any) => ({ ...g, tr: Object.fromEntries(tr.filter((t: any) => t.group_code === g.code).map((t: any) => [t.lang, { name: t.name, mistake: t.mistake, short: t.short, advice: t.advice, example: t.example, methods: t.methods }])) })) });
 	}));
 
 	router.put('/admin/diag/groups/:code/:lang', staff(async (req: any, res: any) => {
@@ -204,7 +204,7 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 		let methods: any[] = [];
 		try { methods = Array.isArray(b.methods) ? b.methods : JSON.parse(String(b.methods || '[]')); } catch { return bad(res, 'Cách luyện: JSON không hợp lệ'); }
 		if (methods.some((m) => !m?.title || !['intensive', 'connected', 'review', 'extensive', 'words'].includes(m?.to))) return bad(res, 'Mỗi cách luyện cần title và to: intensive | connected | review | extensive | words');
-		const row = { group_code: code, lang, name, short: String(b.short || '').slice(0, 200) || null, advice: String(b.advice || '').slice(0, 600) || null, example: String(b.example || '').slice(0, 120) || null, methods: JSON.stringify(methods) };
+		const row = { group_code: code, lang, name, mistake: String(b.mistake || '').trim().slice(0, 100) || null, short: String(b.short || '').slice(0, 200) || null, advice: String(b.advice || '').slice(0, 600) || null, example: String(b.example || '').slice(0, 120) || null, methods: JSON.stringify(methods) };
 		await database('diag_group_translations').insert(row).onConflict(['group_code', 'lang']).merge();
 		return res.json({ success: true });
 	}));
