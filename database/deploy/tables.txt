@@ -178,6 +178,7 @@ diag_label_map server
 diag_option_translations server
 diag_options server
 diag_question_translations server
+diag_question_lines server
 diag_questions server
 dyk_schedule server
 growth_settings server

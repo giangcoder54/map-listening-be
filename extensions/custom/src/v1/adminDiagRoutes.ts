@@ -7,9 +7,13 @@
  *   DELETE /admin/diag/forms/:id           delete a form nobody took (409 otherwise; form A is the fallback and stays)
  *   PUT  /admin/diag/forms/:id             { status, level_bands, note, for_levels }  publishing needs one right option on every item
  *   GET  /admin/diag/forms/:id/items       items with options and how often each was answered right / skipped / needed the slow listen
- *   POST /admin/diag/forms/:id/items       add an item  { part, lesson_key, sentence_n, target_text, group_code, family_code, skill_slug, level, options[] }
+ *   POST /admin/diag/forms/:id/items       add an item  { part, line_id (a sentence line of a video: pick it in the Transcript list), target_text, group_code, family_code, skill_slug, level, options[] }
  *   PUT  /admin/diag/items/:id             edit it (options are replaced)
  *   DELETE /admin/diag/items/:id           delete an item never answered; an answered one is set to draft instead
+ *   PUT  /admin/diag/forms/:id/passage     the passage: { start_line_id, end_line_id, cover } (a video window between two sentence lines)
+ *   POST /admin/diag/forms/:id/questions   add a long-passage question { half, answer_line_ids[], right_index, lang, prompt, options[] }
+ *   PUT  /admin/diag/questions/:id         edit one language of it (the shared fields apply to all languages)
+ *   DELETE /admin/diag/questions/:id       delete it
  *   GET  /admin/diag/groups                groups with texts per language
  *   PUT  /admin/diag/groups/:code/:lang    { name, short, advice, example, methods }
  */
@@ -103,6 +107,8 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 				const broken = (await database.raw(`SELECT count(*)::int AS n FROM diag_items i WHERE i.form_id = ? AND i.status = 'published'
 					AND (SELECT count(*) FROM diag_options o WHERE o.item_id = i.id AND o.is_right) <> 1`, [id])).rows[0].n;
 				if (broken) return bad(res, `${broken} câu chưa có đúng một đáp án đúng`);
+				const lost = (await database.raw(`SELECT count(*)::int AS n FROM diag_items i LEFT JOIN il_sentences s0 ON s0.id = i.il_sentence_id WHERE i.form_id = ? AND i.status = 'published' AND coalesce(i.line_id, s0.line_id) IS NULL`, [id])).rows[0].n;
+				if (lost) return bad(res, `${lost} câu chưa có câu trong video để nghe (câu gốc đã bị xoá): chọn lại câu hoặc chuyển sang nháp`);
 			}
 			patch.status = b.status;
 		}
@@ -113,29 +119,138 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 	router.get('/admin/diag/forms/:id/items', staff(async (req: any, res: any) => {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return res.status(404).json({ success: false });
-		const items = (await database.raw(`SELECT i.id, i.sort, i.part, i.mode, i.target_text, i.group_code, i.family_code, i.skill_slug, i.level, i.status, s.text AS sentence, s.n AS sentence_n, s.start_ms, s.end_ms, sv.youtube_video_id AS video_id, l.short_id AS lesson_key, l.title AS lesson_title,
-			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id) AS answered,
-			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.is_right) AS right_n,
-			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.option_id IS NULL) AS skipped,
-			(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.slow_is_right) AS slow_saved
-			FROM diag_items i LEFT JOIN il_sentences_v s ON s.id = i.il_sentence_id LEFT JOIN il_lessons l ON l.id = s.lesson_id LEFT JOIN source_videos sv ON sv.id = l.source_video_id WHERE i.form_id = ? ORDER BY i.sort`, [id])).rows;
+		// The line an item plays: its own (line_id) or, for an older one, the line of its Intensive sentence
+		const items = (await database.raw(`SELECT i.id, i.sort, i.part, i.mode, i.target_text, i.group_code, i.family_code, i.skill_slug, i.level, i.status,
+				vl.id AS line_id, vl.text AS sentence, vl.start_ms, vl.end_ms, sv.youtube_video_id AS video_id, sv.title AS video_title,
+				coalesce(i.wpm, s0.wpm) AS wpm, coalesce(i.accent, s0.accent) AS accent, i.level9,
+				(vl.id IS NULL) AS no_line,
+				(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id) AS answered,
+				(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.is_right) AS right_n,
+				(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.option_id IS NULL) AS skipped,
+				(SELECT count(*)::int FROM diag_answers a WHERE a.item_id = i.id AND a.slow_is_right) AS slow_saved
+				FROM diag_items i LEFT JOIN il_sentences s0 ON s0.id = i.il_sentence_id
+				LEFT JOIN video_lines vl ON vl.id = coalesce(i.line_id, s0.line_id) LEFT JOIN source_videos sv ON sv.id = vl.source_video_id
+				WHERE i.form_id = ? ORDER BY i.sort`, [id])).rows;
 		const opts = items.length ? await database('diag_options').whereIn('item_id', items.map((i: any) => i.id)).orderBy('sort') : [];
 		const picks = items.length ? (await database.raw(`SELECT option_id, count(*)::int AS n FROM diag_answers WHERE item_id = ANY(?::uuid[]) AND option_id IS NOT NULL GROUP BY option_id`, [items.map((i: any) => i.id)])).rows : [];
 		const pickOf = new Map(picks.map((p: any) => [p.option_id, p.n]));
-		const questions = await database('diag_questions as q').leftJoin('il_lessons as l', 'l.id', 'q.il_lesson_id').where('q.form_id', id).orderBy('q.sort').select('q.id', 'q.half', 'q.sort', 'l.short_id as lesson_key', 'l.title as lesson_title');
-		return res.json({ success: true, data: { items: items.map((i: any) => ({ ...i, options: opts.filter((o: any) => o.item_id === i.id).map((o: any) => ({ id: o.id, text: o.text, is_right: o.is_right, cause_group: o.cause_group, cause_family: o.cause_family, picked: pickOf.get(o.id) ?? 0 })) })), questions } });
+		const { passage, questions } = await passageOf(id);
+		return res.json({ success: true, data: { passage, items: items.map((i: any) => ({ ...i, options: opts.filter((o: any) => o.item_id === i.id).map((o: any) => ({ id: o.id, text: o.text, is_right: o.is_right, cause_group: o.cause_group, cause_family: o.cause_family, picked: pickOf.get(o.id) ?? 0 })) })), questions } });
 	}));
 
-	/** The sentence an item plays: a lesson's short id and the sentence number in it */
-	const sentenceOf = async (lessonKey: string, n: number) => {
-		const s = await database('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').where({ 'l.short_id': lessonKey, 's.n': n }).first('s.id', 's.text');
-		return s || null;
+	/** The long passage of a form: its video and window, and each question with the lines that hold its answer and its texts per language */
+	const passageOf = async (formId: string) => {
+		const form = await database('diag_forms').where('id', formId).first('passage_video_id', 'passage_start_ms', 'passage_end_ms', 'passage_cover');
+		const pv = form?.passage_video_id ? await database('source_videos').where('id', form.passage_video_id).first('id', 'youtube_video_id', 'title') : null;
+		const qs = await database('diag_questions as q').where('q.form_id', formId).orderBy('q.sort').select('q.id', 'q.half', 'q.sort', 'q.right_index', 'q.il_lesson_id');
+		const ids = qs.map((q: any) => q.id);
+		const tr = ids.length ? await database('diag_question_translations').whereIn('question_id', ids) : [];
+		const ln = ids.length ? await database('diag_question_lines as k').join('video_lines as vl', 'vl.id', 'k.line_id').whereIn('k.question_id', ids).orderBy('vl.start_ms').select('k.question_id', 'vl.id', 'vl.text', 'vl.start_ms', 'vl.end_ms') : [];
+		return {
+			passage: pv ? { video_id: pv.youtube_video_id, video_title: pv.title, start_ms: form.passage_start_ms, end_ms: form.passage_end_ms, cover: !!form.passage_cover } : null,
+			questions: qs.map((q: any) => ({ id: q.id, half: q.half, sort: q.sort, right_index: q.right_index, legacy: !!q.il_lesson_id && !ln.some((l: any) => l.question_id === q.id),
+				lines: ln.filter((l: any) => l.question_id === q.id).map(({ id, text, start_ms, end_ms }: any) => ({ id, text, start_ms, end_ms })),
+				tr: Object.fromEntries(tr.filter((t: any) => t.question_id === q.id).map((t: any) => [t.lang, { prompt: t.prompt, options: typeof t.options === 'string' ? JSON.parse(t.options) : t.options }])) })),
+		};
 	};
+	
+	/** Set the passage: it starts at the first sentence line and ends at the last one (same video); cover hides the picture while it plays */
+	router.put('/admin/diag/forms/:id/passage', staff(async (req: any, res: any) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(404).json({ success: false });
+		const b = req.body || {};
+		// only the cover changes: no lines given
+		if (!b.start_line_id && !b.end_line_id) {
+			const ok = await database('diag_forms').where('id', id).whereNotNull('passage_video_id').update({ passage_cover: !!b.cover });
+			return ok ? res.json({ success: true }) : bad(res, 'Đề chưa có đoạn nghe');
+		}
+		const from = await lineOf(String(b.start_line_id || ''));
+		const to = await lineOf(String(b.end_line_id || ''));
+		if (!from || !to) return bad(res, 'Chọn câu đầu và câu cuối của đoạn nghe');
+		const a = await database('video_lines').where('id', from.id).first('source_video_id');
+		const c = await database('video_lines').where('id', to.id).first('source_video_id');
+		if (!a || a.source_video_id !== c?.source_video_id) return bad(res, 'Hai câu phải cùng một video');
+		if (!(to.end_ms > from.start_ms)) return bad(res, 'Câu cuối phải sau câu đầu');
+		const ok = await database('diag_forms').where('id', id).update({ passage_video_id: a.source_video_id, passage_start_ms: from.start_ms, passage_end_ms: to.end_ms, passage_cover: !!b.cover });
+		return ok ? res.json({ success: true }) : res.status(404).json({ success: false });
+	}));
+
+	const readQuestion = async (b: any, formId: string) => {
+		const form = await database('diag_forms').where('id', formId).first('passage_video_id');
+		if (!form?.passage_video_id) return { error: 'Chọn đoạn nghe của đề trước' };
+		const half = Number(b.half) === 2 ? 2 : 1;
+		const lineIds = [...new Set((Array.isArray(b.answer_line_ids) ? b.answer_line_ids : []).map(String).filter((x: string) => UUID_RE.test(x)))] as string[];
+		if (!lineIds.length) return { error: 'Chọn ít nhất một câu chứa đáp án' };
+		const found = await database('video_lines').whereIn('id', lineIds).where({ kind: 'sentence', source_video_id: form.passage_video_id }).count('* as n').first();
+		if (Number(found?.n) !== lineIds.length) return { error: 'Có câu không thuộc video của đoạn nghe' };
+		const lang = LANGS.includes(String(b.lang)) ? String(b.lang) : 'vi-VN';
+		const prompt = String(b.prompt || '').trim().slice(0, 300);
+		const options = (Array.isArray(b.options) ? b.options : []).map((o: any) => String(o || '').trim().slice(0, 300)).filter(Boolean);
+		if (!prompt) return { error: 'Câu hỏi không được trống' };
+		if (options.length < 2 || options.length > 4) return { error: 'Cần từ 2 đến 4 đáp án' };
+		if (new Set(options.map((o: string) => o.toLowerCase())).size !== options.length) return { error: 'Có hai đáp án giống nhau' };
+		const right = Number(b.right_index);
+		if (!Number.isInteger(right) || right < 0 || right >= options.length) return { error: 'Chọn đáp án đúng' };
+		return { value: { half, lineIds, lang, prompt, options, right } };
+	};
+	const writeLines = async (trx: any, qid: string, lineIds: string[]) => {
+		await trx('diag_question_lines').where('question_id', qid).delete();
+		await trx('diag_question_lines').insert(lineIds.map((line_id) => ({ question_id: qid, line_id })));
+	};
+
+	router.post('/admin/diag/forms/:id/questions', staff(async (req: any, res: any) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(404).json({ success: false });
+		const r = await readQuestion(req.body || {}, id);
+		if ('error' in r) return bad(res, r.error!);
+		const v = r.value!;
+		const qid = await database.transaction(async (trx: any) => {
+			const next = ((await trx('diag_questions').where('form_id', id).max('sort as m').first())?.m ?? 0) + 1;
+			const [row] = await trx('diag_questions').insert({ form_id: id, sort: next, half: v.half, answer_sentences: '{}', right_index: v.right }).returning('id');
+			const qid = row.id ?? row;
+			await trx('diag_question_translations').insert({ question_id: qid, lang: v.lang, prompt: v.prompt, options: JSON.stringify(v.options) });
+			await writeLines(trx, qid, v.lineIds);
+			return qid;
+		});
+		return res.json({ success: true, data: { id: qid } });
+	}));
+
+	/** Edit one question in one language. The answer lines, right answer and half are the question's own and shared by all
+	 *  languages; another language keeps its text and must keep the same number of options. */
+	router.put('/admin/diag/questions/:id', staff(async (req: any, res: any) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(404).json({ success: false });
+		const q = await database('diag_questions').where('id', id).first('form_id');
+		if (!q) return res.status(404).json({ success: false });
+		const r = await readQuestion(req.body || {}, q.form_id);
+		if ('error' in r) return bad(res, r.error!);
+		const v = r.value!;
+		const others = await database('diag_question_translations').where('question_id', id).whereNot('lang', v.lang);
+		for (const t of others) {
+			const n = (typeof t.options === 'string' ? JSON.parse(t.options) : t.options).length;
+			if (n !== v.options.length) return bad(res, `Bản ${t.lang} có ${n} đáp án: sửa cho cùng số đáp án trước khi đổi số đáp án ở đây`);
+		}
+		await database.transaction(async (trx: any) => {
+			await trx('diag_questions').where('id', id).update({ half: v.half, right_index: v.right });
+			await trx('diag_question_translations').insert({ question_id: id, lang: v.lang, prompt: v.prompt, options: JSON.stringify(v.options) }).onConflict(['question_id', 'lang']).merge();
+			await writeLines(trx, id, v.lineIds);
+		});
+		return res.json({ success: true });
+	}));
+
+	router.delete('/admin/diag/questions/:id', staff(async (req: any, res: any) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(404).json({ success: false });
+		return (await database('diag_questions').where('id', id).delete()) ? res.json({ success: true }) : res.status(404).json({ success: false });
+	}));
+
+	/** The sentence line an item plays (video_lines, kind 'sentence'): the one place its text and time live */
+	const lineOf = async (id: string) => (UUID_RE.test(id) ? (await database('video_lines').where({ id, kind: 'sentence' }).first('id', 'text', 'start_ms', 'end_ms')) || null : null);
 	const readItem = async (b: any) => {
 		const part = String(b.part || '');
 		if (!PARTS.includes(part)) return { error: 'Phần không hợp lệ' };
-		const sentence = await sentenceOf(String(b.lesson_key || ''), Number(b.sentence_n));
-		if (!sentence) return { error: 'Không thấy câu: kiểm tra mã bài và số câu' };
+		const line = await lineOf(String(b.line_id || ''));
+		if (!line) return { error: 'Chưa chọn câu trong video' };
 		const target = String(b.target_text || '').trim().slice(0, 200);
 		if (!target) return { error: 'Cụm cần nghe không được trống' };
 		const options = (Array.isArray(b.options) ? b.options : []).map((o: any) => ({ text: String(o?.text || '').trim().slice(0, 200), is_right: !!o?.is_right, cause_group: o?.cause_group || null, cause_family: o?.cause_family || null })).filter((o: any) => o.text);
@@ -143,7 +258,13 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 		if (options.filter((o: any) => o.is_right).length !== 1) return { error: 'Cần đúng một đáp án đúng' };
 		if (new Set(options.map((o: any) => o.text.toLowerCase())).size !== options.length) return { error: 'Có hai đáp án giống nhau' };
 		const level = Number(b.level) === 2 ? 2 : 1;
-		return { value: { part, mode: b.mode === 'type' ? 'type' : 'choice', il_sentence_id: sentence.id, target_text: target, group_code: b.group_code || null, family_code: b.family_code || null, skill_slug: b.skill_slug || null, level, weight: level === 2 ? 1.5 : 1, status: b.status === 'draft' ? 'draft' : 'published' }, options };
+		// speed of the line when the team gives none; accent and the 1-9 level are optional
+		const words = String(line.text).trim().split(/\s+/).filter(Boolean).length;
+		const auto = line.end_ms > line.start_ms ? Math.round(Math.min(400, Math.max(40, (words * 60000) / (line.end_ms - line.start_ms)))) : null;
+		const l9 = Number(b.level9);
+		return { value: { part, mode: b.mode === 'type' ? 'type' : 'choice', line_id: line.id, il_sentence_id: null, wpm: Number.isFinite(Number(b.wpm)) && Number(b.wpm) > 0 ? Math.round(Number(b.wpm)) : auto,
+			accent: ['us', 'uk'].includes(String(b.accent)) ? String(b.accent) : null, level9: Number.isInteger(l9) && l9 >= 1 && l9 <= 9 ? l9 : null,
+			target_text: target, group_code: b.group_code || null, family_code: b.family_code || null, skill_slug: b.skill_slug || null, level, weight: level === 2 ? 1.5 : 1, status: b.status === 'draft' ? 'draft' : 'published' }, options };
 	};
 	const writeOptions = async (trx: any, itemId: string, options: any[]) => {
 		await trx('diag_options').where('item_id', itemId).delete();

@@ -153,6 +153,9 @@ export function registerAdminLinesRoutes(router: any, context: any) {
 		if (await database('question_lines').where('line_id', id).first('line_id')) {
 			throw new LineError('Câu đang là đáp án của một câu hỏi: đổi đáp án của câu hỏi trước', 409);
 		}
+		if ((await database('diag_items').where('line_id', id).first('id')) || (await database('diag_question_lines').where('line_id', id).first('line_id'))) {
+			throw new LineError('Câu đang được dùng trong một đề test nghe: đổi câu của câu hỏi đó trước', 409);
+		}
 		const n = await database('video_lines').where({ id, kind: 'sentence' }).delete();
 		if (!n) return res.status(404).json({ success: false, message: 'Not found' });
 		return res.json({ success: true, data: null });

@@ -16,7 +16,7 @@ export class LineError extends Error {
 }
 
 export type LineCue = Cue & { id: string };
-export type UsedIn = { kind: 'intensive' | 'extensive' | 'test'; id: string; title: string; status: string };
+export type UsedIn = { kind: 'intensive' | 'extensive' | 'test' | 'diag'; id: string; title: string; status: string };
 
 /** What is over the standard (shown in yellow, never blocks a save) */
 export const lineWarnings = (text: string, start: number, end: number): string[] => {
@@ -70,7 +70,7 @@ export async function usedIn(db: any, lineIds: string[]): Promise<Map<string, Us
 	const out = new Map<string, UsedIn[]>();
 	const ids = [...new Set(lineIds.filter(Boolean))];
 	if (!ids.length) return out;
-	const [il, el, tq] = await Promise.all([
+	const [il, el, tq, dg] = await Promise.all([
 		db('il_sentences as s').join('il_lessons as l', 'l.id', 's.lesson_id').whereIn('s.line_id', ids)
 			.distinct('s.line_id', 'l.id', 'l.title', 'l.status'),
 		db('video_lines as vl').join('el_lessons as l', function (this: any) {
@@ -79,8 +79,11 @@ export async function usedIn(db: any, lineIds: string[]): Promise<Map<string, Us
 		// weekly-test and practice questions that name the line as their answer
 		db('question_lines as k').join('test_questions as q', 'q.id', 'k.source_id').leftJoin('learn_items as i', function (this: any) { this.on('i.source_id', 'q.id').andOnVal('i.source', 'test_question'); })
 			.where('k.source', 'test_question').whereIn('k.line_id', ids).select('k.line_id', 'q.id', 'q.prompt as title', 'i.state as status'),
+		// phrases of the listening test (Library -> "Bài test nghe") that play the line; id and title are the test form's
+		db('diag_items as d').join('diag_forms as f', 'f.id', 'd.form_id').whereIn('d.line_id', ids).select('d.line_id', 'f.id', db.raw('coalesce(f.title, f.code) as title'), 'f.status')
+			.union([db('diag_question_lines as k').join('diag_questions as q', 'q.id', 'k.question_id').join('diag_forms as f', 'f.id', 'q.form_id').whereIn('k.line_id', ids).select('k.line_id', 'f.id', db.raw('coalesce(f.title, f.code) as title'), 'f.status')]),
 	]);
-	for (const [kind, rows] of [['intensive', il], ['extensive', el], ['test', tq]] as const) {
+	for (const [kind, rows] of [['intensive', il], ['extensive', el], ['test', tq], ['diag', dg]] as const) {
 		for (const r of rows as any[]) {
 			const list = out.get(r.line_id) || [];
 			list.push({ kind, id: r.id, title: r.title, status: r.status });

@@ -60,18 +60,27 @@ export function registerDiagRoutes(router: any, context: any) {
 		return fits.sort((a: any, b: any) => (at.get(a.id) ?? 0) - (at.get(b.id) ?? 0))[0];
 	};
 
+	/** The published items of a form with the sentence line each one plays. A test phrase points at a shared line (line_id);
+	 *  an older one is read through its Intensive sentence. An item with neither is left out until the team gives it a line. */
+	const playedItems = (formId: string) => database('diag_items as i')
+		.leftJoin('il_sentences as s0', 's0.id', 'i.il_sentence_id')
+		.join('video_lines as vl', 'vl.id', database.raw('coalesce(i.line_id, s0.line_id)'))
+		.join('source_videos as sv', 'sv.id', 'vl.source_video_id')
+		.where({ 'i.form_id': formId, 'i.status': 'published' }).orderBy('i.sort');
+
 	router.get('/diag/form', wrap('form', async (req, res) => {
 		const lang = langOf(req);
 		const form = await formOf(req.query?.code ? String(req.query.code) : null, req.query?.level ? String(req.query.level) : null, userOf(req));
 		if (!form) return res.status(404).json({ success: false, message: 'No test' });
-		const items = await database('diag_items as i').join('il_sentences_v as s', 's.id', 'i.il_sentence_id').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.where({ 'i.form_id': form.id, 'i.status': 'published' }).orderBy('i.sort')
-			.select('i.id', 'i.part', 'i.mode', 'i.sort', 's.start_ms', 's.end_ms', 's.text as sentence', 'i.target_text', 'sv.youtube_video_id as video_id', 'sv.has_burned_subs as burned');
+		const items = await playedItems(form.id)
+			.select('i.id', 'i.part', 'i.mode', 'i.sort', 'vl.start_ms', 'vl.end_ms', 'vl.text as sentence', 'i.target_text', 'sv.youtube_video_id as video_id', 'sv.has_burned_subs as burned');
 		const options = await database('diag_options').whereIn('item_id', items.map((i: any) => i.id)).orderBy('sort');
 		const tr = options.length ? await database('diag_option_translations').whereIn('option_id', options.map((o: any) => o.id)).where('lang', lang) : [];
 		const trOf = new Map(tr.map((t: any) => [t.option_id, t.text]));
-		const questions = await database('diag_questions as q').join('il_lessons as l', 'l.id', 'q.il_lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.where('q.form_id', form.id).orderBy('q.sort').select('q.id', 'q.half', 'q.il_lesson_id', 'l.start_ms', 'l.end_ms', 'sv.youtube_video_id as video_id', 'sv.has_burned_subs as burned');
+		// The passage is the form's own video and window; an older form without one reads the lesson its questions were made from
+		const questions = await database('diag_questions as q').leftJoin('il_lessons as l', 'l.id', 'q.il_lesson_id').leftJoin('source_videos as lv', 'lv.id', 'l.source_video_id')
+			.where('q.form_id', form.id).orderBy('q.sort').select('q.id', 'q.half', 'q.il_lesson_id', 'l.start_ms', 'l.end_ms', 'lv.youtube_video_id as video_id', 'lv.has_burned_subs as burned');
+		const pv = form.passage_video_id ? await database('source_videos').where('id', form.passage_video_id).first('youtube_video_id') : null;
 		const qt = questions.length ? await database('diag_question_translations').whereIn('question_id', questions.map((q: any) => q.id)).whereIn('lang', [lang, 'vi-VN']) : [];
 		const rules = await loadRules(database);
 		return res.json({ success: true, data: {
@@ -79,7 +88,7 @@ export function registerDiagRoutes(router: any, context: any) {
 			items: items.map((i: any) => ({ id: i.id, part: i.part, video_id: i.video_id, start: i.start_ms, end: i.end_ms, burned: !!i.burned, gap: gapOf(i.sentence, i.target_text), mode: i.mode === 'type' ? 'type' : 'choice',
 				options: i.mode === 'type' ? [] : shuffle(options.filter((o: any) => o.item_id === i.id)).map((o: any) => ({ id: o.id, text: trOf.get(o.id) ?? o.text })) })),
 			passage: questions.length ? {
-				video_id: questions[0].video_id, start: questions[0].start_ms, end: questions[0].end_ms, burned: !!questions[0].burned,
+				video_id: pv ? pv.youtube_video_id : questions[0].video_id, start: pv ? form.passage_start_ms : questions[0].start_ms, end: pv ? form.passage_end_ms : questions[0].end_ms, burned: pv ? !!form.passage_cover : !!questions[0].burned,
 				questions: questions.map((q: any) => {
 					const t = qt.find((x: any) => x.question_id === q.id && x.lang === lang) || qt.find((x: any) => x.question_id === q.id);
 					const opts: string[] = typeof t?.options === 'string' ? JSON.parse(t.options) : t?.options || [];
@@ -115,7 +124,10 @@ export function registerDiagRoutes(router: any, context: any) {
 		if (!UUID.test(String(req.params.id))) return res.status(404).json({ success: false });
 		const q = await database('diag_questions').where('id', req.params.id).first();
 		if (!q) return res.status(404).json({ success: false });
-		const lines = await database('il_sentences_v').where('lesson_id', q.il_lesson_id).whereIn('n', q.answer_sentences).orderBy('n').select('n', 'text');
+		// The answer lines of the question (shared sentence lines); an older question reads the sentences of its lesson by number
+		let lines = await database('diag_question_lines as k').join('video_lines as vl', 'vl.id', 'k.line_id').where('k.question_id', q.id).orderBy('vl.start_ms')
+			.select(database.raw('row_number() over (order by vl.start_ms)::int as n'), 'vl.text', 'vl.start_ms', 'vl.end_ms');
+		if (!lines.length && q.il_lesson_id) lines = await database('il_sentences_v').where('lesson_id', q.il_lesson_id).whereIn('n', q.answer_sentences).orderBy('n').select('n', 'text', 'start_ms', 'end_ms');
 		return res.json({ success: true, data: { lines } });
 	}));
 
@@ -150,9 +162,14 @@ export function registerDiagRoutes(router: any, context: any) {
 		const body = req.body || {};
 		const form = await formOf(String(body.form || ''), null);
 		if (!form) return res.status(404).json({ success: false, message: 'No test' });
-		const itemRows = await database('diag_items as i').join('il_sentences_v as s', 's.id', 'i.il_sentence_id').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.where({ 'i.form_id': form.id, 'i.status': 'published' }).orderBy('i.sort')
-			.select('i.id', 'i.part', 'i.mode', 'i.group_code', 'i.family_code', 'i.level', 'i.weight', 's.wpm', 'l.level9', database.raw('coalesce(s.accent, l.accent) as accent'), 'i.target_text', 's.start_ms', 's.end_ms', 'l.short_id', 's.id as sentence_id', 's.text as sentence', 'sv.youtube_video_id as video_id');
+		// wpm, accent and level9 are the item's own (filled from its Intensive sentence when it was made); an older row falls back to that sentence
+		const itemRows = await playedItems(form.id)
+			.select('i.id', 'i.part', 'i.mode', 'i.group_code', 'i.family_code', 'i.level', 'i.weight',
+				database.raw('coalesce(i.wpm, s0.wpm) as wpm'), 'i.level9', database.raw('coalesce(i.accent, s0.accent) as accent'),
+				'i.target_text', 'vl.start_ms', 'vl.end_ms',
+				database.raw('(SELECT l.short_id FROM il_sentences s2 JOIN il_lessons l ON l.id = s2.lesson_id WHERE s2.line_id = vl.id LIMIT 1) as short_id'),
+				database.raw('(SELECT s2.id FROM il_sentences s2 WHERE s2.line_id = vl.id LIMIT 1) as sentence_id'),
+				'vl.text as sentence', 'sv.youtube_video_id as video_id');
 		const optRows = await database('diag_options').whereIn('item_id', itemRows.map((i: any) => i.id));
 		const items: Item[] = itemRows.map((i: any) => ({ id: i.id, part: i.part, group: i.group_code, family: i.family_code, level: i.level, weight: Number(i.weight), wpm: i.wpm, accent: i.accent, mode: i.mode === 'type' ? 'type' : 'choice', target: i.target_text, level9: i.level9,
 			options: optRows.filter((o: any) => o.item_id === i.id).map((o: any) => ({ id: o.id, text: o.text, is_right: o.is_right, cause_group: o.cause_group, cause_family: o.cause_family })) }));

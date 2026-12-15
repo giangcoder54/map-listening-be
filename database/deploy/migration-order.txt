@@ -71,3 +71,5 @@
 2027-03-04_answer_lookups.sql
 2027-03-05_question_lines.sql
 2027-03-06_lex_occurrence_line.sql
+2027-03-07_diag_direct_lines.sql
+2027-03-08_diag_passage_direct.sql

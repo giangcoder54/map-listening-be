@@ -161,6 +161,8 @@ end $do$;`)
 		out.push(`delete from video_lines t using jsonb_populate_recordset(null::video_lines, ${literal(replaced)}::jsonb) o
   where t.id = o.id and t.kind = 'sentence' and (t.text, t.start_ms, t.end_ms) = (o.text, o.start_ms, o.end_ms)
     and not exists (select 1 from il_sentences s where s.line_id = t.id)
+    and not exists (select 1 from diag_items d where d.line_id = t.id)
+    and not exists (select 1 from diag_question_lines d where d.line_id = t.id)
     and not exists (select 1 from listening_clip_lines c where c.line_id = t.id)
     and not exists (select 1 from video_line_translations v where v.line_id = t.id and v.origin = 'human');`)
 	}
@@ -190,11 +192,28 @@ end $do$;`)
     order by k.start_ms limit 1)
   from video_lines o
   where o.id = s.line_id and o.kind = 'sentence' and o.source_video_id in (${list}) and o.id not in (select id from _keep);`)
+		// Test phrases (diag_items belong to the server) follow their line the same way; one with no line at that moment keeps its
+		// line, which then stays (see the delete below), so a test never loses its audio in a sync
+		out.push(`update diag_items d set line_id = (
+    select k.id from video_lines k join _keep using (id)
+    where k.source_video_id = o.source_video_id and k.kind = 'sentence'
+      and (o.start_ms + o.end_ms) / 2 >= k.start_ms and (o.start_ms + o.end_ms) / 2 < k.end_ms
+    order by k.start_ms limit 1)
+  from video_lines o
+  where o.id = d.line_id and o.kind = 'sentence' and o.source_video_id in (${list}) and o.id not in (select id from _keep)
+    and exists (select 1 from video_lines k join _keep using (id)
+      where k.source_video_id = o.source_video_id and k.kind = 'sentence' and (o.start_ms + o.end_ms) / 2 >= k.start_ms and (o.start_ms + o.end_ms) / 2 < k.end_ms);`)
 		// A line that holds a question's answer cannot go while the question points at it: those rows are dropped here and
 		// local's own rows for the same questions are put back once the lines are in place
 		const localQl = query(LOCAL, `select to_jsonb(k) from question_lines k join video_lines l on l.id = k.line_id where l.source_video_id in (${list});`).map(l => JSON.parse(l))
+		// Answer lines of the test passages (diag_question_lines belong to the server) follow their line the same way
+		out.push(`update diag_question_lines d set line_id = k.id
+  from video_lines o, video_lines k join _keep using (id)
+  where o.id = d.line_id and o.kind = 'sentence' and o.source_video_id in (${list}) and o.id not in (select id from _keep)
+    and k.source_video_id = o.source_video_id and k.kind = 'sentence' and (o.start_ms + o.end_ms) / 2 >= k.start_ms and (o.start_ms + o.end_ms) / 2 < k.end_ms
+    and not exists (select 1 from diag_question_lines e where e.question_id = d.question_id and e.line_id = k.id);`)
 		out.push(`delete from question_lines where line_id in (select id from video_lines where kind = 'sentence' and source_video_id in (${list}) and id not in (select id from _keep));`)
-		out.push(`delete from video_lines where kind = 'sentence' and source_video_id in (${list}) and id not in (select id from _keep);`)
+		out.push(`delete from video_lines where kind = 'sentence' and source_video_id in (${list}) and id not in (select id from _keep) and id not in (select line_id from diag_items where line_id is not null) and id not in (select line_id from diag_question_lines);`)
 		if (localQl.length) {
 			const keys = [...new Map(localQl.map(r => [r.source + r.source_id, { source: r.source, source_id: r.source_id }])).values()]
 			out.push(`delete from question_lines k using jsonb_populate_recordset(null::question_lines, ${literal(keys)}::jsonb) o where k.source = o.source and k.source_id = o.source_id;`)
