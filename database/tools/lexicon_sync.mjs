@@ -53,7 +53,7 @@ function lexicon() {
 	const trans = json(`select e.norm, e.homograph, s.ord, t.lang, t.short, t.meaning, t.example_tr, t.source, t.reviewed
 		from lex_sense_translations t join lex_senses s on s.id = t.sense_id join lex_entries e on e.id = s.entry_id order by 1, 2, 3, 4`)
 	const occ = json(`select o.id::text as oid, e.norm, e.homograph, s.ord as sense_ord, o.owner_type, o.owner_id, o.n, o.surface, o.start_ms, o.end_ms,
-		(select v.youtube_video_id from source_videos v where v.id = o.source_video_id) as video, o.line_text, o.line_tr
+		(select v.youtube_video_id from source_videos v where v.id = o.source_video_id) as video, o.line_text, o.line_tr, o.line_id::text as line_id
 		from lex_occurrences o join lex_entries e on e.id = o.entry_id left join lex_senses s on s.id = o.sense_id order by o.owner_type, o.owner_id, o.n, e.norm`)
 	// One key per occurrence, the same one in its notes. Built here, so the server never needs a local id.
 	const okey = o => o.owner_type === 'word'
@@ -62,7 +62,7 @@ function lexicon() {
 	const byId = new Map(occ.map(o => [o.oid, okey(o)]))
 	const notes = json(`select o.id::text as oid, n.lang, n.note, n.usage, n.pair, n.mark from lex_notes n join lex_occurrences o on o.id = n.occurrence_id order by 1, 2`)
 		.map(n => ({ okey: byId.get(n.oid), lang: n.lang, note: n.note, usage: n.usage, pair: n.pair, mark: n.mark }))
-	const occRows = occ.map(o => ({ okey: okey(o), norm: o.norm, homograph: o.homograph, sense_ord: o.sense_ord, owner_type: o.owner_type, owner_id: o.owner_id, n: o.n, surface: o.surface, start_ms: o.start_ms, end_ms: o.end_ms, video: o.video, line_text: o.line_text, line_tr: o.line_tr }))
+	const occRows = occ.map(o => ({ okey: okey(o), norm: o.norm, homograph: o.homograph, sense_ord: o.sense_ord, owner_type: o.owner_type, owner_id: o.owner_id, n: o.n, surface: o.surface, start_ms: o.start_ms, end_ms: o.end_ms, video: o.video, line_text: o.line_text, line_tr: o.line_tr, line_id: o.line_id }))
 	if (new Set(occRows.map(o => o.okey)).size !== occRows.length) throw new Error('two occurrences share a key: fix the data first')
 
 	let sql = `-- Word bank from local (${new Date().toISOString().slice(0, 10)}): ${entries.length} entries, ${senses.length} senses, ${occRows.length} occurrences, ${notes.length} notes.\n`
@@ -71,7 +71,7 @@ function lexicon() {
 	sql += temp('_f', 'norm text, homograph smallint, form text')
 	sql += temp('_s', 'norm text, homograph smallint, ord smallint, pos text, gloss_en text, example_en text, source text, reviewed boolean')
 	sql += temp('_t', 'norm text, homograph smallint, ord smallint, lang text, short text, meaning text, example_tr text, source text, reviewed boolean')
-	sql += temp('_o', 'okey text, norm text, homograph smallint, sense_ord smallint, owner_type text, owner_id uuid, n smallint, surface text, start_ms int, end_ms int, video text, line_text text, line_tr text')
+	sql += temp('_o', 'okey text, norm text, homograph smallint, sense_ord smallint, owner_type text, owner_id uuid, n smallint, surface text, start_ms int, end_ms int, video text, line_text text, line_tr text, line_id uuid')
 	sql += temp('_n', 'okey text, lang text, note text, usage jsonb, pair jsonb, mark text')
 	for (const [t, rows] of [['_e', entries], ['_f', forms], ['_s', senses], ['_t', trans], ['_o', occRows], ['_n', notes]]) sql += insertChunks(t, rows)
 
@@ -119,7 +119,8 @@ UPDATE lex_occurrences x SET sense_id = s.id, surface = o.surface, start_ms = o.
 	WHERE x.id = m.id AND (x.sense_id IS DISTINCT FROM s.id OR x.surface <> o.surface OR x.start_ms IS DISTINCT FROM o.start_ms OR x.end_ms IS DISTINCT FROM o.end_ms);
 
 -- A word's own clip: the video is found by its YouTube id (local ids differ)
-UPDATE lex_occurrences x SET source_video_id = v.id, start_ms = o.start_ms, end_ms = o.end_ms, line_text = o.line_text, line_tr = o.line_tr
+UPDATE lex_occurrences x SET source_video_id = v.id, start_ms = o.start_ms, end_ms = o.end_ms, line_text = o.line_text, line_tr = o.line_tr,
+		line_id = (SELECT l.id FROM video_lines l WHERE l.id = o.line_id)
 	FROM _o o JOIN _om m ON m.okey = o.okey JOIN source_videos v ON v.youtube_video_id = o.video
 	WHERE x.id = m.id;
 

@@ -12,6 +12,8 @@ git log --oneline $(git tag -l 'prod-*' | sort | tail -1)..HEAD
 
 ## How to deploy
 
+**Current process, with scripts: `docs/deploy-process.md` in the web repo** (check, fetch-dump.sh, rehearse.sh, ship.sh). The list below is the older manual version.
+
 1. Commit and push both repos. Locally: `bash database/deploy/migrate.sh --dry-run` lists the migrations the deploy will run.
 2. Server: dump the database first, copy it to `D:\backup-server\<date>\db.dump` on the dev machine.
    `docker exec map-listening-db pg_dump -U postgres -Fc map-listening > ~/backup-$(date +%F).dump`

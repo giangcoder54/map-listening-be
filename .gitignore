@@ -65,3 +65,6 @@ database/deploy/release-*.sql
 database/deploy/content-lexicon.sql
 database/deploy/content-word-meanings.sql
 database/deploy/content-learn-tests.sql
+# Deploy: server address (root@ip) and rehearsal logs stay on this machine
+database/deploy/.server
+database/deploy/rehearsal-*.log

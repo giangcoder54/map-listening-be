@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 // Content only, parents before children. Never learner activity, accounts, orders or Kim cương.
 // Left out on purpose: xu_packs (local holds Polar sandbox ids), dyk_schedule (the server picks its own days).
 const TABLES = [
-	'source_videos', 'video_tags', 'video_lines', 'video_line_translations',
+	'source_videos', 'video_tags', 'video_lines', 'video_lines_partial', 'video_line_translations',
 	'listening_groups', 'listening_groups_translations', 'listening_skills', 'listening_skills_translations',
 	'listening_lessons', 'listening_lessons_translations', 'listening_clips', 'listening_clip_lines',
 	'el_lessons', 'el_segments', 'el_questions', 'el_notes', 'el_vocab', 'el_translations', 'el_line_subs',
