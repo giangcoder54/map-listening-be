@@ -115,10 +115,18 @@ export async function testInfo(db: Db, userId: string) {
 		if (last && (await retakeOpen(db, last))) result = last.id;
 	}
 	const [buy, placement] = await Promise.all([buyOffer(db, userId, profile.level), placementOffer(db, userId, profile.level)]);
+	// the paper also holds the trial questions (up to trials_max), so the learner is told the full count
+	const rules = await loadLevelRules(db);
+	const trialCap = Math.max(0, Math.min(2, Math.round(rules.trials_max)));
+	const trialFamilies = trialCap ? await familiesOfLevel(db, profile.level) : [];
+	const trialRows = trialFamilies.length
+		? await db('learn_items as i').where({ 'i.active': true, 'i.state': 'trial' }).whereIn('i.family', trialFamilies).whereRaw(PLAYABLE)
+			.where('i.level', '<=', topOf(profile.level)).modify(notMetLately(db, userId, rules.test_reuse_days)).limit(trialCap).select('i.id')
+		: [];
 	return {
 		bar: Number(profile.bar) || 0, buy_price: buy ? buy.price : null, can_skip: placement?.kind === 'easy',
 		state: s.running || s.open ? 'open' : result ? 'taken' : 'upcoming',
-		level: profile.level, questions: sizeOf(profile.level), minutes: minutesOf(profile.level),
+		level: profile.level, questions: sizeOf(profile.level) + trialRows.length, minutes: minutesOf(profile.level),
 		opens_at: s.times.opens.toISOString(), closes_at: s.times.closes.toISOString(), result_id: result, no_questions: s.noQuestions,
 	};
 }
