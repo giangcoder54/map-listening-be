@@ -1,14 +1,12 @@
--- Clip questions that are too easy leave the daily session: a word everyone knows (bad, dog, water), a set phrase read
+-- Clip questions that are too easy leave the daily session: a word everyone knows (bad, dog), a set phrase read
 -- without listening (let me, this year), or a line cut short. The same clips are hidden from the practice bank by
 -- practice_hidden_clips, which ships as content. Same as "hide" in the admin (lib/level/itemReview.ts).
 -- Runs once: a second run would hide again what staff put back.
 -- Rollback: rollback/2027-04-03_hide_too_easy_clips.down.sql
 UPDATE learn_items i SET state = 'retired', hidden_at = now(), date_updated = now()
 FROM (VALUES
-	('0105e55c-e34a-41e5-b7bc-6b9b718ffdc2'::uuid),
 	('057abc55-d865-4a2a-bd25-8a890d1f82c5'::uuid),
 	('0808768e-f8a0-48b8-9620-47174356a616'::uuid),
-	('0bba27b2-91f0-4d28-bf76-b2767886e969'::uuid),
 	('10b272b7-354a-471c-b188-9bad0db77612'::uuid),
 	('10ea9ce8-c5ae-4db9-a5da-7547efc9ebf7'::uuid),
 	('17b08bc1-46fa-4e1c-9be2-d77ea7937e58'::uuid),
@@ -19,14 +17,11 @@ FROM (VALUES
 	('2a8c46fe-46f4-4529-b553-bd0c77f00967'::uuid),
 	('2be3e8a6-a728-402e-b05b-3b9d87695959'::uuid),
 	('2c67bbb0-45cb-43c5-a18f-66aa3be2d47e'::uuid),
-	('30bda34a-15b7-4915-bbea-f7ab4b4e3dcd'::uuid),
 	('33b05545-638f-4aae-915c-b8e4d5722628'::uuid),
 	('33cca9ae-b02e-4f7c-bfa8-7e4e405b62c5'::uuid),
 	('35e494d1-c4c8-40cb-8b4e-8935e5a7fa9f'::uuid),
-	('3772acd9-39c8-4964-8db7-33e95c3d4618'::uuid),
 	('37c2a0a7-63b3-4b59-aec4-3c5f8266cdf9'::uuid),
 	('3902c4e4-239a-4974-b18a-662ab7159883'::uuid),
-	('3b3e728c-bc73-4ef8-92e7-2645ea3aba67'::uuid),
 	('3ddcccd0-1847-4036-86d1-67119cfe67ee'::uuid),
 	('4302f35e-a9a5-45bb-a16d-a8b0484150d8'::uuid),
 	('48c4f76c-6af4-45c4-a6c5-26097f08c9f8'::uuid),
@@ -43,7 +38,6 @@ FROM (VALUES
 	('63e2c15b-3541-4695-9a18-dacd9b342de4'::uuid),
 	('6425b5c2-abaf-42f4-bd39-f3d198acca8c'::uuid),
 	('66f6031c-f4b1-4ff5-8d2b-2b40b788caf9'::uuid),
-	('68d07020-f76e-4726-8dea-d8645b09c77d'::uuid),
 	('6b20dfd0-ef73-487c-ab0f-af6e3f8ba625'::uuid),
 	('6d39e3c5-30e5-4d7b-8442-054cfa671966'::uuid),
 	('6f92e5c8-cf45-44ac-a9e3-30b6630df90f'::uuid),
@@ -97,9 +91,7 @@ FROM (VALUES
 	('ea9f82df-e3e7-4dd6-a00d-0c36bf9fc4e5'::uuid),
 	('eea5e51b-970d-44d0-9930-ea7f7ff45054'::uuid),
 	('f0f70fa2-70cb-456f-b02e-563f74fe55ad'::uuid),
-	('f0f7c5e1-e541-4510-a019-3593aed42496'::uuid),
 	('f1c76316-5f84-42f5-88c4-452402d5d1e0'::uuid),
-	('f34bec85-a59f-4a09-9029-1001bad99484'::uuid),
 	('f43a0976-23ac-437a-869d-7465fd0d6d89'::uuid),
 	('f4ffc406-da9e-47ad-b748-f81286ce3068'::uuid),
 	('f96ac316-db05-4aa9-b6eb-99ac5d1c6ea3'::uuid),
