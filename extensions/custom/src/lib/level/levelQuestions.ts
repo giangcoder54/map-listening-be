@@ -11,6 +11,7 @@ import { choicesFor, targetOf, type PoolClip } from '../runs';
 import { answerOf } from '../lessons';
 import { normalizeAnswer } from '../../v1/engagementRoutes';
 import { wordQuestions } from './levelWords';
+import { applyBankChannelVersion, matchingBankRevision, type BankRevisionRef } from '../bankQuestionRevision';
 
 type Db = any;
 export const BASE = 'vi-VN';
@@ -23,12 +24,15 @@ export class LevelError extends Error {
 export type Question = {
 	id: string; family: string
 	video_id: string; start: number; end: number; burned: boolean
+	/** Hide just this vocabulary occurrence, independently of the source video's subtitles. */
+	cover_video?: boolean
 	prompt: string; options: { id: string; text: string }[]
 	answer_id: string; explain: string | null
 	/** dictation: the sentence around the gap and the words to type. No options. */
 	typed?: { before: string; after: string; answer: string }
 	/** a new word: the page asks what it means (lib/level/levelWords.ts). An empty video_id = the page reads `line` aloud */
 	word?: string
+	sense_id?: string
 	ipa?: string | null
 	/** for the card that teaches the word before asking: its meaning, kind and the sentence's translation */
 	meaning?: string
@@ -82,7 +86,7 @@ export function gapOf(text: string, phrase: string) {
 }
 
 /** The questions of these items, by item id. An item whose source is gone or has no choices is left out. */
-export async function questionsOf(db: Db, itemIds: string[], lang: string): Promise<Map<string, Question>> {
+export async function questionsOf(db: Db, itemIds: string[], lang: string, bankRevisions?: Map<string, BankRevisionRef>): Promise<Map<string, Question>> {
 	const out = new Map<string, Question>();
 	if (!itemIds.length) return out;
 	const items = await db('learn_items').whereIn('id', itemIds).select('id', 'source', 'source_id', 'source_key', 'family', 'format', 'cover_video');
@@ -96,8 +100,15 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string): Prom
 		.join('listening_lessons as l', 'l.id', 'c.lesson_id')
 		.join('source_videos as sv', 'sv.id', 'c.source_video_id')
 		.whereIn('c.id', clipIds)
-		.select('c.id', 'c.answer', 'c.transcript', 'c.step', 'c.role', 'c.challenge_mode', 'c.focus_text', 'c.choices', 'c.start_time', 'c.end_time', 'l.text as lesson_text', 'sv.youtube_video_id', 'sv.has_burned_subs') : [];
-	const asked = clipIds.length ? await db('listening_clip_questions').whereIn('clip_id', clipIds).select('clip_id', 'lang', 'question') : [];
+		.select('c.id', 'c.answer', 'c.transcript', 'c.step', 'c.role', 'c.challenge_mode', 'c.focus_text', 'c.choices', 'c.start_time', 'c.end_time', 'l.text as lesson_text', 'sv.youtube_video_id', 'sv.has_burned_subs',
+			db.raw('(SELECT json_object_agg(q.lang, q.question ORDER BY q.lang) FROM listening_clip_questions q WHERE q.clip_id = c.id) AS questions'),
+			...(bankRevisions ? [
+				db.raw(`(SELECT jsonb_build_object('clip_id', h.clip_id, 'revision', r.revision, 'content', r.content)
+					FROM bank_question_channel_heads h JOIN bank_question_revisions r USING (clip_id, revision)
+					WHERE h.clip_id = c.id AND h.channel = 'daily') AS channel_version`),
+				db.raw(`(SELECT jsonb_build_object('revision', r.revision, 'content', r.content)
+					FROM bank_question_revisions r WHERE r.clip_id = c.id ORDER BY r.revision DESC LIMIT 1) AS saved_revision`),
+			] : [])) : [];
 
 	const elIds = idsOf('el_question');
 	const el = elIds.length ? await db('el_questions as q')
@@ -135,17 +146,22 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string): Prom
 	for (const item of items) {
 		const base = { id: item.id as string, family: item.family as string, ...(item.format === 'F8' ? { pair: true } : {}) };
 		if (item.source === 'clip') {
-			const c = clipBy.get(item.source_id);
-			if (!c?.youtube_video_id) continue;
-			const own = asked.filter((q: any) => q.clip_id === c.id);
-			const prompt = (own.find((q: any) => q.lang === lang) ?? own.find((q: any) => q.lang === BASE) ?? own[0])?.question ?? '';
+			const row = clipBy.get(item.source_id);
+			if (!row?.youtube_video_id) continue;
+			const c = applyBankChannelVersion(row, row.channel_version);
+			const own: Record<string, string> = c.questions ?? {};
+			const prompt = own[lang] ?? own[BASE] ?? Object.values(own)[0] ?? '';
 			const answer = answerOf(c, c.lesson_text, 'per_clip');
 			// a clip with its own question is answered by the whole answer; else by the part that carries the rule
-			const clip = { id: c.id, answer, focus: own.length ? null : String(c.focus_text || '').trim() || null } as PoolClip;
+			const clip = { id: c.id, answer, focus: Object.keys(own).length ? null : String(c.focus_text || '').trim() || null } as PoolClip;
 			const choices = choicesFor(clip, list(c.choices));
 			if (!choices) continue;
 			const right = choices.findIndex((x) => normalizeAnswer(x) === normalizeAnswer(targetOf(clip)));
 			if (right < 0) continue;
+			if (bankRevisions) {
+				const revision = matchingBankRevision(c, row.channel_version ?? row.saved_revision);
+				if (revision !== null) bankRevisions.set(item.id, { clip_id: c.id, revision });
+			}
 			out.set(item.id, {
 				...base, video_id: c.youtube_video_id, start: Math.round(c.start_time * 1000), end: Math.round(c.end_time * 1000), burned: !!c.has_burned_subs,
 				prompt, options: choices.map((text, i) => ({ id: `o${i}`, text })), answer_id: `o${right}`,

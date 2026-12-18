@@ -1,0 +1,39 @@
+name: guidelingo-full-qa
+services:
+  db:
+    image: postgres:16.2-alpine3.19
+    environment:
+      POSTGRES_DB: guidelingo_full_qa
+      POSTGRES_USER: full_qa
+      POSTGRES_PASSWORD: full-qa-local-only
+    healthcheck:
+      test: [CMD, pg_isready, -U, full_qa, -d, guidelingo_full_qa]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - db:/var/lib/postgresql/data
+  api:
+    image: directus/directus:11.10.0
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:18056:8055'
+    environment:
+      SECRET: guidelingo-full-qa-local-only
+      DB_CLIENT: pg
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_DATABASE: guidelingo_full_qa
+      DB_USER: full_qa
+      DB_PASSWORD: full-qa-local-only
+      TELEMETRY: 'false'
+      EMAIL_TRANSPORT: sendmail
+    volumes:
+      - extensions:/directus/extensions
+      - uploads:/directus/uploads
+volumes:
+  db:
+  extensions:
+  uploads:

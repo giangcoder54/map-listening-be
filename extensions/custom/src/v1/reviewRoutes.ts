@@ -17,10 +17,12 @@
  * Pairs are always a choice of two, spelling is always typed, a sentence is "got it / not yet". A review of any card is a
  * row of review_log. The answer is never sent: a choice is checked against `token`, a typed answer on the server.
  */
+import { declareKnownSense } from '../lib/senseReview';
 import { createHash } from 'node:crypto';
 import { wordKey } from '../lib/dict';
 import { diffWords, FUNCTION_WORDS, isRight, rankOf, reviewGrade, sameWord, schedule, cardColumns, tokens } from '../lib/intensive';
 import { UUID_RE, answerOf } from '../lib/lessons';
+import type { IssueDelivery } from '../lib/issueDelivery';
 import { targetOf } from '../lib/runs';
 import { mixUps } from '../lib/mixups';
 import { masteryOf } from '../lib/review';
@@ -385,10 +387,13 @@ export function registerReviewRoutes(router: any, context: any) {
 	router.post('/words/new/learnt', wrap('new word learnt', async (req, res) => {
 		const userId = userOf(req);
 		const id = String(req.body?.id || '');
-		if (!userId || !UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad request' });
-		await keepWord(database, userId, id);
-		const word = await database('lex_occurrences as o').join('lex_entries as e', 'e.id', 'o.entry_id').where('o.id', id).first('e.norm');
-		if (word) await database('user_words').where({ user_id: userId, word: word.norm }).whereNull('learnt_on').update({ learnt_on: vnDay() });
+		const senseId = req.body?.sense_id;
+		if (!userId || !UUID_RE.test(id) || (senseId != null && (typeof senseId !== 'string' || !UUID_RE.test(senseId)))) {
+			return res.status(400).json({ success: false, message: 'Bad request' });
+		}
+		const result = await keepWord(database, userId, id, senseId ?? undefined, true);
+		if (result === 'limit') return res.status(409).json({ success: false, message: 'Daily new word limit reached' });
+		if (result === 'unavailable') return res.status(409).json({ success: false, message: 'Word example is no longer available' });
 		return res.json({ success: true, data: null });
 	}));
 	/** "I know this word": not taught now or later; `question` is the one that takes its place (null: none left) */
@@ -396,10 +401,10 @@ export function registerReviewRoutes(router: any, context: any) {
 		const userId = userOf(req);
 		const id = String(req.body?.id || '');
 		if (!userId || !UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad request' });
-		const place = await database('lex_occurrences').where('id', id).first('entry_id');
-		if (place) await database('lex_known').insert({ user_id: userId, entry_id: place.entry_id }).onConflict(['user_id', 'entry_id']).ignore();
+		const place = await database('lex_occurrences').where('id', id).first('sense_id');
+		if (place?.sense_id) await declareKnownSense(database, userId, place.sense_id);
 		const not = (Array.isArray(req.body?.not) ? req.body.not : []).map(String).filter((x: string) => UUID_RE.test(x)).slice(0, 20);
-		const [question] = await newWords(userId, clean(req.body?.lang, 8) || 'vi', 1, not);
+		const [question] = await newWordsLeft(database, userId) ? await newWords(userId, clean(req.body?.lang, 8) || 'vi', 1, not) : [];
 		return res.json({ success: true, data: { question: question ?? null } });
 	}));
 
@@ -458,12 +463,25 @@ export function registerReviewRoutes(router: any, context: any) {
 		const id = String(req.body?.id || '');
 		const issue = String(req.body?.issue || '');
 		if (!userId || !KINDS.includes(kind) || !id || !['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'].includes(issue)) return res.status(400).json({ success: false, message: 'Bad request' });
-		const r = await cardRow(kind, id, userId).catch(() => null);
-		const clip = req.body?.clip || {};
-		await database('review_issues').insert({
-			user_id: userId, card_kind: kind, card_id: id.slice(0, 64), word: clean(r?.word || r?.shown, 80) || null,
-			video_id: clean(clip.video_id, 40) || r?.video_id || null, start_ms: Number.isFinite(Number(clip.start)) ? Math.round(Number(clip.start)) : null, end_ms: Number.isFinite(Number(clip.end)) ? Math.round(Number(clip.end)) : null,
-			issue, comment: clean(req.body?.comment, 2000) || null,
+		// Only a card of this learner's own; what is filed is read from the server, never from the page (the clip the page says it played is not trusted)
+		const r = UUID_RE.test(id) ? await cardRow(kind, id, userId).catch(() => null) : null;
+		if (!r) return res.status(404).json({ success: false, message: 'Card not found' });
+		let videoId = clean(r.video_id, 40);
+		let startMs = Number.isFinite(Number(r.start_ms)) ? Math.round(Number(r.start_ms)) : 0;
+		let endMs: number | null = Number.isFinite(Number(r.end_ms)) ? Math.round(Number(r.end_ms)) : null;
+		let answer = '';
+		if (kind === 'clip') {
+			const c = await database('listening_clips as c').join('source_videos as v', 'v.id', 'c.source_video_id').where('c.id', id).first('v.youtube_video_id', 'c.start_time', 'c.end_time', 'c.answer');
+			if (c) { videoId = clean(c.youtube_video_id, 40); startMs = Math.round(Number(c.start_time) * 1000); endMs = Math.round(Number(c.end_time) * 1000); answer = clean(c.answer, 500); }
+		}
+		const delivery: IssueDelivery = {
+			channel: 'review', pinned: false, lang: 'vi-VN', version_hash: null, bank_revision: null, source: { type: `review_${kind}`, id },
+			options: [], answer_id: '', submitted_option_id: null, lines: [],
+		};
+		await database('level_issues').insert({
+			item_id: id, user_id: userId, source: `review_${kind}`, issue, comment: clean(req.body?.comment, 2000).trim() || null,
+			question: clean(r.word || r.shown || r.focus_text || '', 1000), answer, video_id: videoId, start_ms: startMs, end_ms: endMs,
+			delivery: JSON.stringify(delivery),
 		});
 		return res.json({ success: true, data: null });
 	}));

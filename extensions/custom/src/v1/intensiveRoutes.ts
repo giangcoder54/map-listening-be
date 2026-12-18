@@ -39,6 +39,7 @@ import { namedMoves } from '../lib/level/levelQuestions';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { dueReviews } from '../lib/reviewDue';
 import { plainTr, subsOfLines } from '../lib/lines';
+import { bindIlVersion, ilVersionOf, type IlDeliveredContent } from '../lib/ilAttemptContent';
 import { sameAs } from '../lib/ilParts';
 import { IL, FUNCTION_WORDS, LABELS, diffWords, hintOf, isRight, labelMisses, likelyUnknown, withChunks, rankOf, sameWord, toConfirm, type Heard, sentenceLabel, tokens, type Label, type Trap, labelCounts } from '../lib/intensive';
 import { ilGoes, sharedCards } from '../lib/lessonCards';
@@ -81,9 +82,9 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	const userOf = (req: any) => (req.accountability?.user as string | undefined) || null;
 	const staffPreview = (req: any) => isStaff(req.accountability) && !!req.query?.preview;
 
-	const findLesson = (key: string) => {
+	const findLesson = (key: string, db = database) => {
 		if (!UUID_RE.test(key) && !KEY_RE.test(key) && !(key.length <= 120 && SLUG_RE.test(key))) return null;
-		return database('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+		return db('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.thumbnail_url', 'sv.has_burned_subs')
 			.where((q: any) => (UUID_RE.test(key) ? q.where('l.id', key) : q.where('l.short_id', key).orWhere('l.slug', key))).first();
 	};
@@ -91,6 +92,14 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	 *  A premium passage locked for them stays closed, unless they already have a go at it (opened while Premium) */
 	const sentenceOf = async (id: string, req: any) => {
 		if (!UUID_RE.test(id)) return null;
+		const attempt = await ownAttempt(req);
+		if (attempt) {
+			const content = await ilVersionOf(database, attempt.id);
+			if (content) {
+				const line = content.sentences.find((sentence) => sentence.id === id);
+				return line ? { ...line, pinned: true } : null;
+			}
+		}
 		const s = await database('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id')
 			.select('s.*', 'l.status', 'l.is_premium').where('s.id', id).first();
 		if (!s) return null;
@@ -106,7 +115,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	};
 	const ownAttempt = async (req: any, lessonId?: string) => {
 		const userId = userOf(req);
-		const id = String(req.params?.id || req.body?.attempt_id || '');
+		const id = String(req.params?.id || req.body?.attempt_id || req.query?.attempt_id || '');
 		if (!userId || !UUID_RE.test(id)) return null;
 		const a = await database('il_attempts').where({ id, user_id: userId }).first();
 		return a && (!lessonId || a.lesson_id === lessonId) ? a : null;
@@ -114,11 +123,11 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	/** Learner text in another language (the base, Vietnamese, is in the base columns): il_translations, keys
 	 *  title | intro | explore | gist_prompt | gist_o<i> | gist_explain | s<n>:t<j>:note | s<n>:t<j>:real. A sentence's translation is its
 	 *  line's (video_line_translations), added to the map as s<n>:sub */
-	const trOf = async (lessonId: string, lang: string) => {
+	const trOf = async (lessonId: string, lang: string, db = database) => {
 		if (lang === 'vi-VN') return null;
 		const [rows, subs] = await Promise.all([
-			database('il_translations').select('key', 'text').where({ lesson_id: lessonId, lang }).whereRaw("key !~ '^s[0-9]+:sub$'"),
-			database('il_sentences_v as s').join('video_line_translations as t', 't.line_id', 's.line_id')
+			db('il_translations').select('key', 'text').where({ lesson_id: lessonId, lang }).whereRaw("key !~ '^s[0-9]+:sub$'"),
+			db('il_sentences_v as s').join('video_line_translations as t', 't.line_id', 's.line_id')
 				.select('s.n', 't.text').where({ 's.lesson_id': lessonId, 't.languages_code': lang }).whereRaw('t.source_hash = md5(s.text)'),
 		]);
 		return new Map<string, string>([...rows.map((r: any) => [r.key, r.text] as [string, string]), ...subs.map((r: any) => [`s${r.n}:sub`, plainTr(r.text)] as [string, string])]);
@@ -229,18 +238,55 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { items: rows, total, page, limit, due, signed_in: !!userId, ...mine } });
 	}));
 
+	const playbackOf = (content: IlDeliveredContent) => {
+		const { video_id, start, end, burned_subs, gist, sentences } = content;
+		const same = sameAs(sentences);
+		return { video_id, start, end, burned_subs, gist: { prompt: gist.prompt, options: gist.options },
+			sentences: sentences.map((row, i) => ({
+				id: row.id, n: row.n, start: row.start_ms, end: row.end_ms, words: tokens(row.text).length, part: row.part,
+				same_as: same[i], k: b64(row.text), sk: b64(row.sub),
+			})),
+		};
+	};
+
+	const captureContent = async (trx: any, lesson: any, lang: string): Promise<IlDeliveredContent> => {
+		const [rows, tr] = await Promise.all([
+			trx('il_sentences_v as s')
+				.leftJoin('video_line_translations as t', function (this: any) {
+					this.on('t.line_id', 's.line_id').andOnVal('t.languages_code', lang)
+						.andOn(trx.raw('t.source_hash = md5(s.text)'));
+				})
+				.where('s.lesson_id', lesson.id).orderBy('s.n')
+				.select('s.id', 's.lesson_id', 's.n', 's.text', 's.start_ms', 's.end_ms', 's.part', 's.traps', 's.key_words', 's.wpm', 's.accent', 't.text as localized_sub'),
+			trOf(lesson.id, lang, trx),
+		]);
+		return {
+			video_id: lesson.youtube_video_id, start: lesson.start_ms, end: lesson.end_ms, burned_subs: !!lesson.has_burned_subs,
+			gist: {
+				prompt: pickOr(tr, 'gist_prompt', lesson.gist_prompt),
+				options: (lesson.gist_options ?? []).map((text: string, i: number) => pickOr(tr, `gist_o${i}`, text)),
+				answer: lesson.gist_answer, explain: pickOr(tr, 'gist_explain', lesson.gist_explain), sentences: lesson.gist_sentences ?? [],
+			},
+			lesson: { accent: lesson.accent ?? null, level9: lesson.level9 ?? null },
+			sentences: rows.map(({ localized_sub, ...row }: any) => ({
+				...row, traps: trapsOf(row, tr), sub: localized_sub ? plainTr(localized_sub) : null,
+			})),
+		};
+	};
+
 	router.get('/intensive/lessons/:key', wrap('lesson', async (req, res) => {
 		const userId = userOf(req);
 		const l = await findLesson(String(req.params.key));
-		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
+		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
+		const active = userId ? await database('il_attempts').where({ user_id: userId, lesson_id: l.id })
+			.whereNull('finished_at').orderBy('date_created', 'desc').first('id') : null;
+		const content = active ? await ilVersionOf(database, active.id) : null;
+		if (!content && l.status !== 'published' && !staffPreview(req)) return res.status(404).json({ success: false, message: 'Not found' });
 		const acc = await accessOf(database, userId, 'il', logger, [l.id]);
-		const locked = acc.locked(l) && !req.accountability?.admin;
-		const sentences = locked ? [] : await database('il_sentences_v').select('id', 'n', 'start_ms', 'end_ms', 'text', 'part', 'sub').where('lesson_id', l.id).orderBy('n');
+		const locked = !content && acc.locked(l) && !req.accountability?.admin;
+		const sentences = locked || content ? [] : await database('il_sentences_v').select('id', 'n', 'start_ms', 'end_ms', 'text', 'part', 'sub').where('lesson_id', l.id).orderBy('n');
 		const same = sameAs(sentences);
-		// An unfinished go with a sentence typed is picked up where it was left
-		const open = userId
-			?await database('il_attempts as a').join('il_results as r', 'r.attempt_id', 'a.id').where({ 'a.user_id': userId, 'a.lesson_id': l.id }).whereNull('a.finished_at').first('a.id')
-			: null;
+		const open = !!content || (!!active && !!(await database('il_results').where('attempt_id', active.id).first('attempt_id')));
 		const tr = await trOf(l.id, langOf(req));
 		// The learner's last finished go: the page opens its result instead of a fresh start
 		const last = userId ? await database('il_attempts').where({ user_id: userId, lesson_id: l.id }).whereNotNull('finished_at').orderBy('finished_at', 'desc').first('seq') : null;
@@ -259,29 +305,40 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			// base64 only keeps it off the screen. Only a learner the passage is open to gets it (locked = no sentences)
 			// sk: its translation in the learner's language, encoded the same way, so the answer shows with no wait
 			sentences: sentences.map((s: any, i: number) => ({ id: s.id, n: s.n, start: s.start_ms, end: s.end_ms, words: tokens(s.text).length, part: s.part, same_as: same[i], k: b64(s.text), sk: b64(pickOr(tr, `s${s.n}:sub`, s.sub ?? null)) })),
+			...(content ? playbackOf(content) : {}),
 		} });
 	}));
 
 	router.post('/intensive/lessons/:key/start', wrap('start', async (req, res) => {
 		const userId = userOf(req);
 		if (!userId) return res.json({ success: true, data: { attempt_id: null } });
-		const l = await findLesson(String(req.params.key));
-		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
-		if ((await accessOf(database, userId, 'il', logger, [l.id])).locked(l)) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
-		// An unfinished go goes on from where it was left, unless the learner asks to start again
-		if (!req.body?.fresh) {
-			const a = await database('il_attempts').where({ user_id: userId, lesson_id: l.id }).whereNull('finished_at').orderBy('date_created', 'desc').first();
-			if (a) {
-				const { rows, subs } = await rowsOf(a, langOf(req));
-				if (rows.some(Boolean)) return res.json({ success: true, data: { attempt_id: a.id, seq: a.seq, resume: { rows, subs, gist_first: a.gist_choice ?? null } } });
-			}
-		}
-		// A fresh go drops the unfinished ones
-		await database('il_attempts').where({ user_id: userId, lesson_id: l.id }).whereNull('finished_at').delete();
-		const prev = await database('il_attempts').where({ user_id: userId, lesson_id: l.id }).max('seq as m').first();
-		const seq = Number(prev?.m || 0) + 1;
-		const [row] = await database('il_attempts').insert({ user_id: userId, lesson_id: l.id, seq }).returning(['id', 'seq']);
-		return res.json({ success: true, data: { attempt_id: row.id, seq: row.seq } });
+		const issued = await database.transaction(async (trx: any) => {
+			const key = String(req.params.key);
+			await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`il-start:${userId}`]);
+			const l = await findLesson(key, trx);
+			if (!l) return { status: 404 };
+			const where = { user_id: userId, lesson_id: l.id };
+			const a = req.body?.fresh ? null : await trx('il_attempts').where(where).whereNull('finished_at').orderBy('date_created', 'desc').first();
+			if (a && await ilVersionOf(trx, a.id)) return { attempt: a, continuing: true };
+			if (l.status !== 'published' && !staffPreview(req)) return { status: 404 };
+			if ((await accessOf(trx, userId, 'il', logger, [l.id])).locked(l)) return { status: 403 };
+			if (a && await trx('il_results').where('attempt_id', a.id).first('attempt_id')) return { attempt: a, continuing: true };
+			const content = await captureContent(trx, l, langOf(req));
+			await trx('il_attempts').where(where).whereNull('finished_at').delete();
+			const prev = await trx('il_attempts').where(where).max('seq as m').first();
+			const [attempt] = await trx('il_attempts').insert({ ...where, seq: Number(prev?.m || 0) + 1 }).returning(['id', 'seq', 'lesson_id']);
+			await bindIlVersion(trx, attempt.id, content);
+			return { attempt };
+		});
+		if (issued.status === 404) return res.status(404).json({ success: false, message: 'Not found' });
+		if (issued.status === 403) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
+		const a = issued.attempt;
+		const content = await ilVersionOf(database, a.id);
+		const prior = issued.continuing ? await rowsOf(a, langOf(req), content) : null;
+		const resume = prior?.rows.some(Boolean) ? { ...prior, gist_first: a.gist_choice ?? null } : undefined;
+		return res.json({ success: true, data: {
+			attempt_id: a.id, seq: a.seq, resume, playback: content ? playbackOf(content) : undefined,
+		} });
 	}));
 
 	router.post('/intensive/lessons/:key/unlock', wrap('unlock', async (req, res) => {
@@ -306,8 +363,9 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const choice = Number(req.body?.choice);
 		if (!l || !Number.isInteger(choice)) return res.status(404).json({ success: false, message: 'Not found' });
 		const second = Number(req.body?.round) === 2;
-		const right = choice === l.gist_answer;
 		const a = await ownAttempt(req, l.id);
+		const content = a ? await ilVersionOf(database, a.id) : null;
+		const right = choice === (content ? content.gist.answer : l.gist_answer);
 		if (a && !a.finished_at) {
 			await database('il_attempts').where('id', a.id).update(second ? { gist_choice2: choice, gist_right2: right } : { gist_choice: choice, gist_right: right });
 			await touchStudy(database, a.user_id);
@@ -319,6 +377,16 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	 *  apostrophe) by sentence n: the page matches them with the words the learner missed. Asked for on the result only. */
 	router.get('/intensive/lessons/:key/gist-answer', wrap('gist-answer', async (req, res) => {
 		const l = await findLesson(String(req.params.key));
+		const a = l ? await ownAttempt(req, l.id) : null;
+		const pinned = a ? await ilVersionOf(database, a.id) : null;
+		const content = a?.finished_at || staffPreview(req) ? pinned : null;
+		if (content) {
+			const { answer, explain, sentences } = content.gist;
+			const keys = Object.fromEntries(content.sentences.filter((line) => line.key_words?.length).map((line) => [String(line.n), line.key_words]));
+			return res.json({ success: true, data: { answer, explain, sentences, keys } });
+		}
+		// A pinned attempt's answer is available only after it is finished.
+		if (pinned && !a.finished_at) return res.status(404).json({ success: false, message: 'Not found' });
 		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
 		if (!(await mayRead(req, l.id, !!l.is_premium))) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
 		const tr = await trOf(l.id, langOf(req));
@@ -581,7 +649,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const scoreOnly = round === 1 && req.body?.reveal === false && !allRight;
 		// A retry that only gets its score is neither saved nor shown labels: they are not worked out
 		const bare = scoreOnly && !!req.body?.retry;
-		const traps = bare ? [] : trapsOf(s, await trOf(s.lesson_id, langOf(req)));
+		const traps = bare ? [] : trapsOf(s, s.pinned ? null : await trOf(s.lesson_id, langOf(req)));
 		const labels = round === 1 && !bare ? labelMisses(s.text, withChunks(traps, await chunksOf()), d.words, [], null, typed) : [];
 		const slowTyped = clean(req.body?.slow_typed);
 		const a = await ownAttempt(req, s.lesson_id);
@@ -604,7 +672,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			? await slowOf(req, s, { ...w, typed: req.body?.typed, slow_typed: req.body?.slow_typed }, false) : undefined;
 		return res.json({ success: true, data: {
 			right: d.right, total: d.total, ok: isRight(d), words: d.words, marks: d.marks, tail_gap: d.tailGap, text: s.text, labels,
-			sub: await subOfSentence(s, langOf(req)),
+			sub: s.pinned ? s.sub : await subOfSentence(s, langOf(req)),
 			traps: round === 1 ? traps : [],
 			slow: slow ? { right: slow.right, total: slow.total, words: slow.words, marks: slow.marks, tail_gap: slow.tailGap } : null,
 			...(slowResult ? { slow_result: slowResult } : {}),
@@ -621,7 +689,21 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'].includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
 		const str = (v: unknown, n: number) => (typeof v === 'string' ? v.trim().slice(0, n) || null : null);
 		const n = Number(req.body?.sentence);
-		await database('il_issues').insert({ lesson_id: lesson.id, sentence_n: Number.isInteger(n) && n > 0 && n < 500 ? n : null, user_id: userId, issue, comment: str(req.body?.comment, 2000), typed: str(req.body?.typed, 300) });
+		const sentenceN = Number.isInteger(n) && n > 0 && n < 500 ? n : null;
+		// What the learner was given: read from the attempt's pinned version, never from the client. A report that names
+		// someone else's attempt (or another lesson's) is kept without it
+		let delivery: Record<string, unknown> | null = null;
+		const attempt = await ownAttempt(req, lesson.id);
+		const pinned = attempt ? await ilVersionOf(database, attempt.id) : null;
+		if (attempt && pinned) {
+			const s = sentenceN ? pinned.sentences.find((x) => x.n === sentenceN) : null;
+			delivery = {
+				attempt_id: attempt.id, seq: attempt.seq, video_id: pinned.video_id,
+				...(s ? { sentence: { id: s.id, n: s.n, text: s.text, start_ms: s.start_ms, end_ms: s.end_ms, sub: s.sub, key_words: s.key_words } } : {}),
+				...(issue === 'wrong_answer' ? { gist: { prompt: pinned.gist.prompt, options: pinned.gist.options, answer: pinned.gist.answer } } : {}),
+			};
+		}
+		await database('il_issues').insert({ lesson_id: lesson.id, sentence_n: sentenceN, user_id: userId, issue, comment: str(req.body?.comment, 2000), typed: str(req.body?.typed, 300), delivery: delivery ? JSON.stringify(delivery) : null });
 		return res.json({ success: true });
 	}));
 	router.post('/intensive/slow', wrap('slow', async (req, res) => {
@@ -652,7 +734,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		for (const [w, h] of Object.entries(b?.heard && typeof b.heard === 'object' ? b.heard : {}).slice(0, 40)) {
 			if (h === 'spelling' || h === 'misheard') heard[clean(w, 40).toLowerCase().replace(/['’]/g, '')] = h;
 		}
-		const traps = trapsOf(s, await trOf(s.lesson_id, langOf(req)));
+		const traps = trapsOf(s, s.pinned ? null : await trOf(s.lesson_id, langOf(req)));
 		const marked = withChunks(traps, await chunksOf());
 		const confirm = toConfirm(labelMisses(s.text, marked, first.words, unknown, heardSlow, typed, hinted));
 		const raw = labelMisses(s.text, marked, first.words, unknown, heardSlow, typed, hinted, heard);
@@ -724,11 +806,20 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const userId = userOf(req);
 		const a = await ownAttempt(req);
 		if (!userId || !a) return res.status(404).json({ success: false, message: 'Not found' });
-		const rows = await database('il_results as r').join('il_sentences_v as s', 's.id', 'r.sentence_id')
-			.select('s.n', 'r.round', 'r.words_right', 'r.words_total', 'r.labels').where('r.attempt_id', a.id).orderBy('s.n');
+		const content = await ilVersionOf(database, a.id);
+		const rows = content
+			? await database('il_results').where('attempt_id', a.id).select('sentence_id', 'round', 'words_right', 'words_total', 'labels')
+			: await database('il_results as r').join('il_sentences_v as s', 's.id', 'r.sentence_id')
+				.select('s.n', 'r.round', 'r.words_right', 'r.words_total', 'r.labels').where('r.attempt_id', a.id).orderBy('s.n');
+		if (content) {
+			const positions = new Map(content.sentences.map((line) => [line.id, line.n]));
+			for (const row of rows) row.n = positions.get(row.sentence_id);
+			rows.sort((left: any, right: any) => (left.n ?? 0) - (right.n ?? 0));
+		}
 		const sentences = new Map<number, { n: number; total: number; r1: number | null; r2: number | null }>();
 		const labels: Record<string, number> = {};
 		for (const r of rows) {
+			if (r.n == null) continue;
 			const e = sentences.get(r.n) || { n: r.n, total: r.words_total, r1: null, r2: null };
 			if (r.round === 1) {
 				e.r1 = r.words_right; e.total = r.words_total;
@@ -747,7 +838,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			firstTime = first;
 			// What the passage showed about this learner's ear (profile_evidence); a failure here never blocks finishing
 			try { await applyEvidence(database, userId, 'il', a.id, await intensiveEvidence(database, a.id, a.lesson_id)); } catch (e: any) { logger?.error?.(`[diag] il evidence: ${e?.message}`); }
-			try { skills = await namedMoves(database, (await recordAnswers(database, userId, await intensiveAnswers(database, a.id, a.lesson_id))).moves, langOf(req)); } catch (e: any) { logger?.error?.(`[level] il answers: ${e?.message}`); }
+			try { skills = await namedMoves(database, (await recordAnswers(database, userId, await intensiveAnswers(database, a.id, a.lesson_id), { practice: true })).moves, langOf(req)); } catch (e: any) { logger?.error?.(`[level] il answers: ${e?.message}`); }
 			const won = await recordPractice(database, userId, {
 				attempts: sentences.size,
 				xp: first
@@ -757,7 +848,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			xp = won.xp;
 			// Kim cương: the first finish of a passage (COIN.earn.intensive), more when most sentences were heard at the first check
 			// Paid only when most of the passage's sentences were checked: finishing an untouched passage pays nothing
-			const inLesson = Number((await database('il_sentences_v').where('lesson_id', a.lesson_id).count('* as n').first())?.n) || 0;
+			const inLesson = content?.sentences.length ?? (Number((await database('il_sentences_v').where('lesson_id', a.lesson_id).count('* as n').first())?.n) || 0);
 			if (first && inLesson > 0 && sentences.size * 100 >= inLesson * 80) {
 				const list = [...sentences.values()];
 				const heard = list.filter((s) => s.r1 != null && s.total > 0 && s.r1 / s.total >= IL.rightRatio).length;
@@ -770,17 +861,18 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		// Each sentence's translation (the line's, video_line_translations): a missing or stale one in the learner's language
 		// falls back to the base
 		const subs: Record<string, string> = {};
-		for (const s of await database('il_sentences_v').select('n', 'sub').where('lesson_id', a.lesson_id)) if (s.sub) subs[String(s.n)] = s.sub;
-		const tr = await trOf(a.lesson_id, langOf(req));
+		const subtitleRows = content?.sentences ?? await database('il_sentences_v').select('n', 'sub').where('lesson_id', a.lesson_id);
+		for (const s of subtitleRows) if (s.sub) subs[String(s.n)] = s.sub;
+		const tr = content ? null : await trOf(a.lesson_id, langOf(req));
 		if (tr) for (const [k, v] of tr) if (/^s\d+:sub$/.test(k)) subs[k.slice(1, -4)] = v;
 		return res.json({ success: true, data: { gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, sentences: [...sentences.values()], labels, xp, gems, skills, first: firstTime, subs, ...(await mainOf(userId)) } });
 	}));
 
 	/** A finished go opened again (the result page, /listening-lab/intensive/<key>?result=<id>): each sentence as the
 	 *  result screen had it (what was typed, the check, the labels, the learner's marks), the time spent, the translations */
-	const rowsOf = async (a: any, lang: string) => {
-		const tr = await trOf(a.lesson_id, lang);
-		const sentences = await database('il_sentences_v').where('lesson_id', a.lesson_id).orderBy('n');
+	const rowsOf = async (a: any, lang: string, content: IlDeliveredContent | null) => {
+		const tr = content ? null : await trOf(a.lesson_id, lang);
+		const sentences = content?.sentences ?? await database('il_sentences_v').where('lesson_id', a.lesson_id).orderBy('n');
 		const results = await database('il_results').where({ attempt_id: a.id, round: 1 });
 		const byId = new Map(results.map((r: any) => [r.sentence_id, r]));
 		const subs: Record<string, string> = {};
@@ -790,7 +882,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			if (sub) subs[String(s.n)] = sub;
 			if (!r) return null;
 			// Checked against the sentence as it was when typed (answer_text), not one edited since
-			const answer: string = r.answer_text || s.text;
+			const answer: string = content ? s.text : r.answer_text || s.text;
 			const d = diffWords(answer, r.typed);
 			const slow = r.slow_typed ? diffWords(answer, r.slow_typed) : null;
 			const traps = trapsOf(s, tr).filter((t: Trap) => answer.toLowerCase().includes(String(t.text || '').toLowerCase()));
@@ -808,11 +900,12 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	const attemptResult = async (req: any, res: any, a: any) => {
 		const userId = userOf(req);
 		if (!userId || !a || !a.finished_at) return res.status(404).json({ success: false, message: 'Not found' });
-		const { rows, subs } = await rowsOf(a, langOf(req));
+		const content = await ilVersionOf(database, a.id);
+		const { rows, subs } = await rowsOf(a, langOf(req), content);
 		const span = Math.max(1, Math.round((new Date(a.finished_at).getTime() - new Date(a.date_created).getTime()) / 60000));
 		// A whole video may be done over several days: never more than two minutes a sentence typed
 		const minutes = Math.min(span, Math.max(1, rows.filter(Boolean).length * 2));
-		return res.json({ success: true, data: { id: a.id, seq: a.seq, lesson_id: a.lesson_id, finished_at: a.finished_at, minutes, gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, rows, subs, ...(await mainOf(userId!)) } });
+		return res.json({ success: true, data: { id: a.id, seq: a.seq, lesson_id: a.lesson_id, finished_at: a.finished_at, minutes, playback: content ? playbackOf(content) : undefined, gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, rows, subs, ...(await mainOf(userId!)) } });
 	};
 	router.get('/intensive/attempts/:id', wrap('attempt', async (req, res) => attemptResult(req, res, await ownAttempt(req))));
 	/** The same by the learner's go number at the passage: /intensive/lessons/you-cant-unboil-an-egg/results/3 */

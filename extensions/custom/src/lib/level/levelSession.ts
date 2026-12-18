@@ -3,19 +3,23 @@
  * The planner (lib/level/planner.ts) writes the session; this file shows it and takes the answers.
  * Practice is graded in the browser, and checked again here before it moves the learner's skills.
  */
+import { createHash } from 'node:crypto';
 import { familiesOfLevel, loadLevelRules, recordAnswers, skillsOf } from './ability';
 import { updateReach } from './reach';
+import { declareKnownSense } from '../senseReview';
 import { diffWords } from '../intensive';
 import { dueWords, keepWord, pickWords } from './levelWords';
 import { CoinError, earnCoins, spend } from '../gems/coins';
 import { freeBeta } from '../growth/growthConfig';
 import { vnDay } from '../days';
 import { dayKind, focusOf, isPaid, planSession, sweepSessions, weekStartOf, type Stage } from './planner';
-import { LevelError, familyNames, questionsOf } from './levelQuestions';
+import { LevelError, familyNames, questionsOf, type Question } from './levelQuestions';
 import { answerLines, proofLines } from '../answerLines';
 import { saveFound } from './causes';
 import { mistakeRows } from './mistakes';
 import { buyOffer, closeExpired, placementOffer, testState, windowTimes } from './levelTest';
+import type { BankRevisionRef } from '../bankQuestionRevision';
+import { QUESTION_ISSUES, type IssueDelivery } from '../issueDelivery';
 
 type Db = any;
 
@@ -160,24 +164,93 @@ async function stateNow(db: Db, userId: string, focus: string) {
 	return { bar: Number(profile?.bar) || 0, skill: skills[focus]!, skills, at: new Date().toISOString() };
 }
 
-export async function getSession(db: Db, userId: string, id: string, lang: string) {
-	const session = await own(db, userId, id);
-	const stages = stagesOf(session);
-	if (!session.start_state) {
-		const week = await db('plan_weeks').where('id', session.week_id).first('focus');
-		await db('plan_sessions').where('id', id).update({ start_state: JSON.stringify(await stateNow(db, userId, focusIn(stages, week))) });
+type MapValue<T> = T extends Map<string, infer V> ? V : never;
+type SessionEntry = {
+	question: Question;
+	indexed: boolean;
+	source?: { type: string; id: string };
+	bank_revision?: BankRevisionRef;
+	said?: MapValue<Awaited<ReturnType<typeof answerLines>>>;
+	proof?: MapValue<Awaited<ReturnType<typeof proofLines>>>;
+};
+type SessionContent = { lang: string; entries: Record<string, SessionEntry> };
+
+async function contentOf(db: Db, id: string): Promise<SessionContent | null> {
+	const { rows } = await db.raw(`
+		SELECT jsonb_set(p.content, '{entries}', p.content->'entries' || coalesce((
+			SELECT jsonb_object_agg(s.item_id::text, v.content)
+			FROM plan_session_question_versions s
+			JOIN question_delivery_versions v USING (item_id, version_hash)
+			WHERE s.session_id = p.session_id
+		), '{}'::jsonb)) AS content
+		FROM plan_session_content p WHERE p.session_id = ?
+	`, [id]);
+	return rows[0]?.content ?? null;
+}
+
+async function pinSessionContent(trx: Db, sessionId: string, issued: SessionContent) {
+	const entries: SessionContent['entries'] = {};
+	const versions = [];
+	for (const itemId of Object.keys(issued.entries).sort()) {
+		const entry = issued.entries[itemId]!;
+		if (!entry.indexed) {
+			entries[itemId] = entry;
+			continue;
+		}
+		const content = JSON.stringify(entry);
+		versions.push({ item_id: itemId, version_hash: createHash('sha256').update(content).digest('hex'), content });
 	}
-	const questions = await questionsOf(db, stages.flatMap((s) => s.items), lang);
-	// only a short stretch of these is played (lib/level/hold.ts)
-	for (const s of stages) for (const [item, cut] of Object.entries(s.cut ?? {})) { const q = questions.get(item); if (q) Object.assign(q, cut); }
-	const name = await familyNames(db, lang);
+	await trx('plan_session_content').insert({ session_id: sessionId, content: JSON.stringify({ lang: issued.lang, entries }) });
+	if (!versions.length) return;
+	await trx('question_delivery_versions').insert(versions).onConflict(['item_id', 'version_hash']).ignore();
+	await trx('plan_session_question_versions').insert(versions.map(({ item_id, version_hash }) => ({ session_id: sessionId, item_id, version_hash })));
+}
+
+async function sessionContent(db: Db, stages: Stage[], lang: string): Promise<SessionContent> {
+	const ids = [...new Set(stages.flatMap((stage) => stage.items))];
+	const bankRevisions = new Map<string, BankRevisionRef>();
+	const [questions, index] = await Promise.all([
+		questionsOf(db, ids, lang, bankRevisions),
+		db('learn_items').whereIn('id', ids).select('id', 'source', 'source_id'),
+	]);
+	for (const stage of stages) for (const [id, cut] of Object.entries(stage.cut ?? {})) {
+		const question = questions.get(id);
+		if (question) Object.assign(question, cut);
+	}
 	const said = await answerLines(db, [...questions.values()], lang);
 	const proof = await proofLines(db, [...questions.values()], said, lang);
+	const sources = new Map<string, { type: string; id: string }>(index.map((item: any) => [item.id, { type: item.source, id: item.source_id }]));
+	return {
+		lang, entries: Object.fromEntries([...questions].map(([id, question]) => [id, {
+			question, indexed: sources.has(id), source: sources.get(id), bank_revision: bankRevisions.get(id), said: said.get(id), proof: proof.get(id),
+		}])),
+	};
+}
+
+
+export async function getSession(db: Db, userId: string, id: string, lang: string) {
+	const { session, issued } = await db.transaction(async (trx: Db) => {
+		const session = await own(trx, userId, id, true);
+		let issued = await contentOf(trx, id);
+		if (!session.start_state) {
+			const stages = stagesOf(session);
+			const week = await trx('plan_weeks').where('id', session.week_id).first('focus');
+			if (session.status === 'active') {
+				issued = await sessionContent(trx, stages, lang);
+				await pinSessionContent(trx, id, issued);
+			}
+			await trx('plan_sessions').where('id', id).update({ start_state: JSON.stringify(await stateNow(trx, userId, focusIn(stages, week))) });
+		}
+		return { session, issued };
+	});
+	const stages = stagesOf(session);
+	const { entries } = issued ?? await sessionContent(db, stages, lang);
+	const name = await familyNames(db, issued?.lang ?? lang);
 	return {
 		id: session.id,
 		number: session.n,
 		stages: stages.map((s) => {
-			const list = s.items.map((x) => questions.get(x)).filter(Boolean) as NonNullable<ReturnType<typeof questions.get>>[];
+			const list = s.items.flatMap((id) => entries[id] ? [entries[id].question] : []);
 			return {
 				kind: kindOf(s.key),
 				title: s.key === 'focus' ? name(s.family!) : s.key === 'main' ? list[0]?.title ?? '' : '',
@@ -185,32 +258,46 @@ export async function getSession(db: Db, userId: string, id: string, lang: strin
 				done: !!s.done_at,
 				// a new word's sentence is shown on its card (and read aloud when it has no video)
 				// fix: a stand-in for yesterday's miss, tagged "Yesterday's slip" on the page
-				questions: list.map(({ family, line, title, ...q }) => ({ ...q, ...(q.word ? { line } : {}), ...(s.key === 'mix' ? { mistake: { code: s.cut?.[q.id] ? HOLD : family, name: s.cut?.[q.id] ? '' : name(family) } } : {}), said: said.get(q.id) ?? null, proof: proof.get(q.id) ?? null, answered: !!s.answers?.[q.id], ...(s.fix?.[q.id] ? { fix: true } : {}) })),
+				questions: list.map(({ family, line, title, ...q }) => ({ ...q, ...(q.word ? { line } : {}), ...(s.key === 'mix' ? { mistake: { code: s.cut?.[q.id] ? HOLD : family, name: s.cut?.[q.id] ? '' : name(family) } } : {}), said: entries[q.id].said ?? null, proof: entries[q.id].proof ?? null, answered: !!s.answers?.[q.id], ...(s.fix?.[q.id] ? { fix: true } : {}) })),
 			};
 		}),
 	};
 }
 
-const ISSUES = ['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'];
-
 /** "Report a problem" on the question on screen. The question is copied in, so the team reads what the learner saw */
 export async function reportQuestion(db: Db, userId: string, id: string, body: { question_id?: unknown; issue?: unknown; comment?: unknown; typed?: unknown }) {
 	const itemId = String(body.question_id || '');
 	const issue = String(body.issue || '');
-	if (!ISSUES.includes(issue)) throw new LevelError(422, 'INVALID_ISSUE');
+	if (!QUESTION_ISSUES.includes(issue)) throw new LevelError(422, 'INVALID_ISSUE');
 	const session = await own(db, userId, id);
-	if (!stagesOf(session).some((s) => s.items.includes(itemId))) throw new LevelError(404, 'NOT_IN_SESSION');
-	const q: any = (await questionsOf(db, [itemId], 'vi-VN')).get(itemId);
-	const item = await db('learn_items').where('id', itemId).first('source');
+	const stage = stagesOf(session).find((s) => s.items.includes(itemId));
+	if (!stage) throw new LevelError(404, 'NOT_IN_SESSION');
+	const issued = await contentOf(db, id);
+	const entry = issued?.entries[itemId];
+	const q = issued ? entry?.question : (await questionsOf(db, [itemId], 'vi-VN')).get(itemId);
+	const range = stage.cut?.[itemId] ?? q;
+	const item = await db('learn_items').where('id', itemId).first('source', 'source_id');
+	const version = entry?.indexed ? await db('plan_session_question_versions').where({ session_id: id, item_id: itemId }).first('version_hash') : null;
+	const delivery: IssueDelivery | null = issued && entry ? {
+		session_id: id, lang: issued.lang, version_hash: version?.version_hash ?? null,
+		bank_revision: entry.bank_revision ?? null,
+		source: entry.source ?? (entry.bank_revision ? { type: 'clip', id: entry.bank_revision.clip_id }
+			: item ? { type: item.source, id: item.source_id } : null),
+		options: entry.question.options, answer_id: entry.question.answer_id,
+		submitted_option_id: stage.answers?.[itemId]?.option ?? null,
+		lines: entry.proof ?? entry.said?.lines ?? [],
+	} : null;
 	const answer = q?.typed?.answer ?? q?.options?.find((o: any) => o.id === q.answer_id)?.text ?? '';
 	await db('level_issues').insert({
 		item_id: itemId, user_id: userId, issue,
 		comment: String(body.comment || '').trim().slice(0, 2000) || null,
 		typed: String(body.typed || '').trim().slice(0, 300) || null,
-		source: item?.source ?? (q?.word ? 'word' : null),
+		source: delivery?.source?.type ?? item?.source ?? (q?.word ? 'word' : null),
 		question: String(q?.word || q?.prompt || (q?.typed ? `${q.typed.before}___${q.typed.after}` : '')).slice(0, 1000),
 		answer: String(answer).slice(0, 500),
-		video_id: String(q?.video_id || ''), start_ms: Math.round(Number(q?.start) || 0),
+		video_id: String(q?.video_id || ''), start_ms: Math.round(Number(range?.start) || 0),
+		end_ms: q?.video_id && Number(range?.end) > Number(range?.start) ? Math.round(Number(range.end)) : null,
+		delivery: delivery ? JSON.stringify(delivery) : null,
 	});
 }
 
@@ -233,7 +320,10 @@ export async function skipQuestion(db: Db, userId: string, id: string, body: { q
 		if (!reports.length) throw new LevelError(409, 'NOT_REPORTED');
 		if (stage.answers?.[itemId]) return;
 		const item = await trx('learn_items').where('id', itemId).first('id');
-		if (!item && !reports.some((r) => r.issue === 'wrong_answer')) await keepWord(trx, userId, itemId);
+		if (!item && !reports.some((r) => r.issue === 'wrong_answer')) {
+			const issued = await contentOf(trx, id);
+			if (!issued?.entries[itemId]?.indexed) await keepWord(trx, userId, itemId, issued?.entries[itemId]?.question.sense_id);
+		}
 		stage.items = stage.items.filter((x) => x !== itemId);
 		stage.skipped = [...(stage.skipped ?? []), itemId];
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
@@ -265,9 +355,11 @@ export async function saveAnswer(db: Db, userId: string, id: string, body: { que
 			}
 			return;
 		}
-		const question = (await questionsOf(trx, [itemId], 'vi-VN')).get(itemId);
+		const issued = await contentOf(trx, id);
+		const entry = issued?.entries[itemId];
+		const question = issued ? entry?.question : (await questionsOf(trx, [itemId], 'vi-VN')).get(itemId);
 		const item = await trx('learn_items').where('id', itemId).first('source', 'source_id', 'source_key');
-		if (!question || (!item && !question.word)) throw new LevelError(404, 'QUESTION_GONE');
+		if (!question || (!item && !question.word && !entry?.indexed)) throw new LevelError(404, 'QUESTION_GONE');
 		const right = question.typed ? typedRight(question.typed.answer, typed) : option === question.answer_id;
 		const listens = Math.max(1, Math.min(20, Math.round(Number(body.listens) || 1)));
 		// played at 0.75x before answering: heard with help, so it moves no skill and settles no miss (lib/level/ability.ts)
@@ -275,7 +367,10 @@ export async function saveAnswer(db: Db, userId: string, id: string, body: { que
 		stage.answers = { ...stage.answers, [itemId]: { option: question.typed ? typed : option, right, listens, ...(slow ? { slow } : {}) } };
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
 		// A new word says nothing about the learner's ear: it only joins their word list, to be reviewed
-		if (!item) { await keepWord(trx, userId, itemId); return; }
+		if (!item) {
+			if (question.word) await keepWord(trx, userId, itemId, question.sense_id);
+			return;
+		}
 		// A shortened stretch (lib/level/hold.ts) is easier than the question's difficulty says: it moves no skill.
 		// a stand-in for yesterday's miss settles that miss (lib/level/fixes.ts)
 		await recordAnswers(trx, userId, [{ item: { source: item.source, sourceId: item.source_id, key: item.source_key }, right, assisted: slow || stage.key === 'review' || !!stage.cut?.[itemId], fixes: stage.fix?.[itemId] }]);
@@ -298,19 +393,26 @@ export async function knownWord(db: Db, userId: string, id: string, body: { ques
 		const stage = stages.find((s) => s.key === 'words' && s.items.includes(itemId));
 		if (!stage) throw new LevelError(404, 'NOT_IN_SESSION');
 		if (stage.answers?.[itemId]) throw new LevelError(409, 'ALREADY_ANSWERED');
-		const place = await trx('lex_occurrences as o').join('lex_entries as e', 'e.id', 'o.entry_id').where('o.id', itemId).first('o.entry_id', 'e.kind');
-		if (!place) throw new LevelError(404, 'QUESTION_GONE');
-		await trx('lex_known').insert({ user_id: userId, entry_id: place.entry_id }).onConflict(['user_id', 'entry_id']).ignore();
+		const place = await trx('lex_occurrences as o').join('lex_entries as e', 'e.id', 'o.entry_id').where('o.id', itemId).first('o.sense_id', 'e.kind');
+		const issued = await contentOf(trx, id);
+		const senseId = issued ? issued.entries[itemId]?.question.sense_id : place?.sense_id;
+		if (!place || !senseId) throw new LevelError(404, 'QUESTION_GONE');
+		await declareKnownSense(trx, userId, senseId);
 		const week = await trx('plan_weeks').where('id', session.week_id).first('level');
 		const videos = (await trx('learn_items as i').join('learn_passages as p', 'p.id', 'i.passage_id')
 			.whereIn('i.id', stages.filter((s) => s.key !== 'words').flatMap((s) => s.items)).distinct('p.source_video_id')).map((x: any) => x.source_video_id);
 		// The same kind, so the session keeps its mix. After MAX_SWAPS no more: the listening is the main part
 		const swaps = stage.swaps ?? 0;
 		const [next] = swaps < MAX_SWAPS ? await pickWords(trx, userId, week.level, videos, 1, place.kind === 'word' ? 'word' : 'phrase') : [];
-		if (next) stage.swaps = swaps + 1;
-		stage.items = stage.items.flatMap((x) => (x !== itemId ? [x] : next ? [next] : []));
+		const q = next ? (await questionsOf(trx, [next], issued?.lang ?? lang)).get(next) : undefined;
+		if (q) stage.swaps = swaps + 1;
+		stage.items = stage.items.flatMap((x) => (x !== itemId ? [x] : q ? [q.id] : []));
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
-		const q = next ? (await questionsOf(trx, [next], lang)).get(next) : undefined;
+		if (q && issued) {
+			await trx('plan_session_content').where('session_id', id).update({
+				content: trx.raw("jsonb_set(content, ARRAY['entries', ?]::text[], ?::jsonb)", [q.id, JSON.stringify({ question: q, indexed: false })]),
+			});
+		}
 		if (!q) return { question: null };
 		const { family, title, ...question } = q;
 		return { question: { ...question, said: null, proof: null, answered: false } };
@@ -321,12 +423,13 @@ export async function knownWord(db: Db, userId: string, id: string, body: { ques
 async function closeStages(trx: Db, userId: string, session: any) {
 	const rules = await loadLevelRules(trx);
 	const stages = stagesOf(session);
-	const questions = await questionsOf(trx, stages.flatMap((s) => s.items), 'vi-VN');
+	const issued = await contentOf(trx, session.id);
+	const questions = issued ? null : await questionsOf(trx, stages.flatMap((s) => s.items), 'vi-VN');
 	let changed = false;
 	for (let i = 0; i < stages.length; i++) {
 		const s = stages[i]!;
 		if (s.done_at) continue;
-		const ids = s.items.filter((x) => questions.has(x));
+		const ids = s.items.filter((id) => issued ? !!issued.entries[id] : questions!.has(id));
 		if (!ids.every((x) => s.answers?.[x])) continue;
 		s.done_at = new Date().toISOString();
 		s.total = ids.length;
@@ -383,7 +486,9 @@ export async function finishSession(db: Db, userId: string, id: string, lang: st
 	// "one more" only on a weekday whose own session is done (else it is that session, at no price)
 	const more = !!dayKind(now) && ((await db('plan_sessions').where({ user_id: userId, status: 'finished' }).whereRaw('day = ?::date', [now])) as any[]).some((s) => !isPaid(s));
 	const right = stages.flatMap((s) => Object.entries(s.answers || {}).filter(([, a]) => a.right).map(([item]) => item));
-	const heard = [...(await questionsOf(db, right, lang)).values()].find((q) => q.line && q.video_id);
+	const issued = await contentOf(db, id);
+	const heard = (issued ? right.flatMap((item) => issued.entries[item] ? [issued.entries[item].question] : [])
+		: [...(await questionsOf(db, right, lang)).values()]).find((q) => q.line && q.video_id);
 	// sessions started before this was kept have no skills to compare
 	const skills = before.skills
 		? (await familiesOfLevel(db, week.level)).filter((f) => before.skills![f] != null && after.skills[f] != null).map((f) => ({ name: name(f), before: before.skills![f]!, after: after.skills[f]! }))

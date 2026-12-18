@@ -109,7 +109,7 @@ export async function reviewItem(db: Db, id: string, body: { level?: unknown; hi
 	}
 	if (body.ok === true) {
 		set.checked_uses = item.uses;
-		await db('level_issues').where({ item_id: id, status: 'new' }).update({ status: 'done' });
+		await db('level_issues').where({ item_id: id, status: 'new' }).update({ status: 'done', resolution: 'Đã kiểm tra và giữ nguyên câu.' });
 	}
 	if (Object.keys(set).length) await db('learn_items').where('id', id).update({ ...set, date_updated: db.fn.now() });
 }

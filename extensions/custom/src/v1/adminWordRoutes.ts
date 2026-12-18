@@ -10,6 +10,7 @@
  *   PUT    /admin/words/:id          edit level, meanings and usage notes; a meaning without id is added, a missing one
  *                                    deleted; a note emptied is removed
  *   PUT    /admin/words/:id/level    { level }
+ *   PUT    /admin/words/:id/occurrences/:occurrence/cover  { cover } for this clip
  *   DELETE /admin/words/:id          delete one no session has taught (409 otherwise: take its level away instead)
  */
 import { UUID_RE } from '../lib/lessons';
@@ -88,20 +89,41 @@ export function registerAdminWordRoutes(router: any, context: any) {
 			if (r.lang === BASE) { s.short = r.short; s.meaning = r.meaning; s.example_tr = r.example_tr || ''; }
 			if (r.lang === OTHER) s.en = r.short;
 		}
-		const at: any[] = await database('lex_occurrences').where('entry_id', e.id).whereIn('owner_type', ['el_lesson', 'word']).whereNotNull('sense_id').select('id', 'owner_type', 'source_video_id', 'start_ms', 'end_ms', 'line_text', 'line_tr').orderBy('id').limit(20);
+		const occurrences = database('lex_occurrences').where('entry_id', e.id).whereIn('owner_type', ['el_lesson', 'word']).whereNotNull('sense_id')
+			.select('id', 'owner_type', 'owner_id', 'source_video_id', 'start_ms', 'end_ms', 'line_text', 'line_tr');
+		const wanted = String(req.query?.occurrence ?? '');
+		if (UUID_RE.test(wanted)) occurrences.orderByRaw('(id = ?::uuid) DESC', [wanted]);
+		const at: any[] = await occurrences.orderBy('id').limit(20);
 		const ids = at.map((o) => o.id);
 		const asked = await wordQuestions(database, ids, BASE);
 		const notes: any[] = await database('lex_notes').whereIn('occurrence_id', ids).whereIn('lang', [BASE, OTHER]);
 		const videos = new Map<string, string>((await database('source_videos').whereIn('id', at.map((o) => o.source_video_id).filter(Boolean)).select('id', 'youtube_video_id')).map((v: any) => [v.id, v.youtube_video_id]));
+		const titles = new Map<string, string>((await database('source_videos').whereIn('youtube_video_id', [...asked.values()].map((q) => q.video_id).filter(Boolean))
+			.select('youtube_video_id', 'title')).map((v: any) => [v.youtube_video_id, v.title]));
 		// A word outside the lessons can be given a real clip to be heard in (seconds in the form)
 		const clipOf = (id: string) => { const o = at.find((x) => x.id === id); return o?.owner_type === 'word' ? { video: videos.get(o.source_video_id) ?? '', start: o.source_video_id ? o.start_ms / 1000 : '', end: o.source_video_id ? o.end_ms / 1000 : '', text: o.line_text || '', tr: o.line_tr || '' } : null; };
-		const places = ids.filter((id) => asked.has(id)).map((id) => {
+		const places = at.filter((o) => asked.has(o.id)).map(({ id, owner_type, owner_id }) => {
 			const of = (lang: string) => notes.find((n) => n.occurrence_id === id && n.lang === lang);
-			return { id, clip: clipOf(id), sentence: asked.get(id)!.line, note: of(BASE)?.note || '', usage: usageText(of(BASE)?.usage), note_en: of(OTHER)?.note || '', usage_en: usageText(of(OTHER)?.usage),
+			const q = asked.get(id)!;
+			const preview = q.video_id && q.end > q.start ? {
+				video_id: q.video_id, title: titles.get(q.video_id) ?? q.video_id, start_ms: q.start, end_ms: q.end,
+				lesson_id: owner_type === 'el_lesson' ? owner_id : null, cover: !!q.cover_video,
+			} : null;
+			return { id, clip: clipOf(id), preview, sentence: q.line, note: of(BASE)?.note || '', usage: usageText(of(BASE)?.usage), note_en: of(OTHER)?.note || '', usage_en: usageText(of(OTHER)?.usage),
 				mark: of(BASE)?.mark || '', mark_en: of(OTHER)?.mark || '',
 				pair: of(BASE)?.pair?.en || of(OTHER)?.pair?.en || '', pair_wrong: (of(BASE)?.pair?.wrong || of(OTHER)?.pair?.wrong || []).join(', '), pair_tr: of(BASE)?.pair?.tr || '', pair_tr_en: of(OTHER)?.pair?.tr || '' };
 		});
 		return res.json({ success: true, data: { id: e.id, word: e.lemma, level: e.cefr, ipa: e.ipa_us, senses: [...senses.values()], places } });
+	}));
+
+	router.put('/admin/words/:id/occurrences/:occurrence/cover', staff(async (req, res) => {
+		const { id, occurrence } = req.params;
+		if (!UUID_RE.test(id) || !UUID_RE.test(occurrence) || typeof req.body?.cover !== 'boolean') return bad(res, 'Dữ liệu che hình không hợp lệ');
+		const q = (await wordQuestions(database, [occurrence], BASE)).get(occurrence);
+		if (!q?.video_id || !(q.end > q.start)) return missing(res);
+		const changed = await database('lex_occurrences').where({ id: occurrence, entry_id: id })
+			.whereIn('owner_type', ['el_lesson', 'word']).update({ cover_video: req.body.cover });
+		return changed ? res.json({ success: true }) : missing(res);
 	}));
 
 	const saveMeaning = async (trx: any, senseId: string, s: any) => {

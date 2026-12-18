@@ -11,9 +11,12 @@
  *
  * A word's stage: new (never reviewed), learning, known (held for 21 days or more).
  */
+import { dueSenseReviews, finishSenseReview, issueSenseReview, recognizeSenseReview } from '../lib/senseListening';
+import { saveSenseReview } from '../lib/senseReview';
 import { wordKey } from '../lib/dict';
 import { newWordsLeft } from '../lib/level/levelWords';
 import { UUID_RE } from '../lib/lessons';
+import { QUESTION_ISSUES, type IssueDelivery } from '../lib/issueDelivery';
 import { cleanIpa, englishGlosses, meaningFor, meaningsOf, VIETNAMESE } from '../lib/meanings';
 
 const SOURCES = ['extensive', 'intensive', 'dict'];
@@ -101,6 +104,110 @@ export function registerWordsRoutes(router: any, context: any) {
 		if (!userId || !ws.length) return res.json({ success: true, data: { saved: [] } });
 		const rows = await database('user_words').select('word').where('user_id', userId).whereIn('word', ws);
 		return res.json({ success: true, data: { saved: rows.map((r: any) => r.word) } });
+	}));
+
+	router.get('/words/senses/due', wrap('sense reviews due', async (req, res) => {
+		const userId = userOf(req);
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		return res.json({ success: true, data: await dueSenseReviews(database, userId) });
+	}));
+
+	router.post('/words/senses/:id/start', wrap('sense review start', async (req, res) => {
+		const userId = userOf(req);
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad sense id' });
+		const requestedLang = String(req.body?.lang ?? '');
+		const data = await issueSenseReview(database, userId, id, /^[a-z]{2}-[A-Z]{2}$/.test(requestedLang) ? requestedLang : 'vi-VN');
+		if (!data) return res.status(404).json({ success: false, message: 'Sense not found' });
+		return res.json({ success: true, data });
+	}));
+
+	const reviewInputs = (body: any) => {
+		const listens = body?.listens;
+		const assisted = body?.assisted;
+		return Number.isInteger(listens) && listens >= 0 && listens <= 50 && typeof assisted === 'boolean' ? { listens, assisted } : null;
+	};
+	router.post('/words/sense-attempts/:id/recognize', wrap('sense recognition', async (req, res) => {
+		const userId = userOf(req);
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		const id = String(req.params.id);
+		const input = reviewInputs(req.body);
+		if (!UUID_RE.test(id) || !input || input.listens < 1 || typeof req.body?.typed !== 'string') {
+			return res.status(400).json({ success: false, message: 'Bad recognition result' });
+		}
+		const data = await recognizeSenseReview(database, userId, id, clean(req.body.typed, 200), input.listens, input.assisted);
+		if (!data) return res.status(404).json({ success: false, message: 'Attempt not open' });
+		return res.json({ success: true, data });
+	}));
+
+	router.post('/words/sense-attempts/:id/finish', wrap('sense meaning', async (req, res) => {
+		const userId = userOf(req);
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		const id = String(req.params.id);
+		const input = reviewInputs(req.body);
+		const outcome = req.body?.outcome;
+		if (!UUID_RE.test(id) || !input || !['answered', 'skipped', 'playback_error'].includes(outcome)) {
+			return res.status(400).json({ success: false, message: 'Bad review result' });
+		}
+		const data = await finishSenseReview(database, userId, id, { ...input, outcome, option: clean(req.body?.option, 20) });
+		if (!data) return res.status(404).json({ success: false, message: 'Attempt not found' });
+		if ('invalid' in data) return res.status(409).json({ success: false, message: 'Complete recognition and select a meaning' });
+		return res.json({ success: true, data });
+	}));
+
+	/** "Report a problem" on a listening review: POST /words/sense-attempts/:id/report { issue, comment? }. What was delivered
+	 *  comes from the learner's own attempt (its pinned payload), never from the client; it lands in the Báo lỗi câu hỏi box */
+	router.post('/words/sense-attempts/:id/report', wrap('sense report', async (req, res) => {
+		const userId = userOf(req);
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		const id = String(req.params.id);
+		const issue = String(req.body?.issue || '');
+		if (!UUID_RE.test(id) || !QUESTION_ISSUES.includes(issue)) return res.status(400).json({ success: false, message: 'Bad report' });
+		const attempt = await database('sense_listening_attempts').where({ id, user_id: userId }).first();
+		if (!attempt) return res.status(404).json({ success: false, message: 'Attempt not found' });
+		const p = attempt.payload as { video_id: string; start: number; end: number; heard_as: string; options: { id: string; text: string }[]; answer_id: string };
+		const line = await database('lex_occurrences as o').join('video_lines as l', 'l.id', 'o.line_id').where('o.id', attempt.occurrence_id).first('l.id', 'l.text');
+		const answer = p.options.find((o) => o.id === p.answer_id)?.text ?? '';
+		const lang = /^[a-z]{2}-[A-Z]{2}$/.test(String(req.body?.lang)) ? String(req.body.lang) : 'vi-VN';
+		const delivery: IssueDelivery = {
+			channel: 'sense', attempt_id: id, pinned: true, lang, version_hash: null, bank_revision: null, source: null,
+			options: p.options, answer_id: p.answer_id,
+			submitted_option_id: attempt.outcome === 'answered' ? (attempt.understood ? p.answer_id : null) : null,
+			lines: line && p.end > p.start ? [{ start: p.start, end: p.end, text: line.text, tr: null, line_id: line.id }] : [],
+		};
+		await database('level_issues').insert({
+			item_id: attempt.occurrence_id, user_id: userId, source: 'word', issue, comment: clean(req.body?.comment, 2000).trim() || null,
+			question: clean(p.heard_as, 1000), answer: clean(answer, 500), video_id: clean(p.video_id, 40), start_ms: p.start, end_ms: p.end,
+			delivery: JSON.stringify(delivery),
+		});
+		return res.json({ success: true });
+	}));
+
+	router.put('/admin/sense-listening/rules', wrap('sense listening rules', async (req, res) => {
+		if (!userOf(req) || !req.accountability.admin) return res.status(403).json({ success: false, message: 'Admins only' });
+		const { successful_days, contexts, stability_days } = req.body || {};
+		if (!Number.isInteger(successful_days) || successful_days < 1 || successful_days > 90 ||
+			!Number.isInteger(contexts) || contexts < 1 || contexts > 90 ||
+			!Number.isFinite(stability_days) || stability_days < 1 || stability_days > 365) {
+			return res.status(400).json({ success: false, message: 'Bad review thresholds' });
+		}
+		const [data] = await database('sense_listening_rules').where('singleton', true)
+			.update({ successful_days, contexts, stability_days }).returning(['successful_days', 'contexts', 'stability_days']);
+		return res.json({ success: true, data });
+	}));
+
+	router.post('/words/senses', wrap('save sense', async (req, res) => {
+		const userId = userOf(req);
+		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+		const { sense_id, occurrence_id } = req.body || {};
+		if (typeof sense_id !== 'string' || !UUID_RE.test(sense_id) ||
+			(occurrence_id !== undefined && (typeof occurrence_id !== 'string' || !UUID_RE.test(occurrence_id)))) {
+			return res.status(400).json({ success: false, message: 'Bad sense or example' });
+		}
+		const data = await database.transaction((trx: any) => saveSenseReview(trx, userId, sense_id, occurrence_id));
+		if (!data) return res.status(404).json({ success: false, message: 'Sense or matching example not found' });
+		return res.json({ success: true, data });
 	}));
 
 	router.post('/words', wrap('save', async (req, res) => {

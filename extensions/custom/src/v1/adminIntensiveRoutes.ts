@@ -29,7 +29,7 @@ import { thumbOf } from '../lib/extensive';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { otherLangs, readTr, writeTr, type TrRow } from '../lib/adminTr';
-import { LineError, lineWarnings, linesOf, putSub, saveLine, usedIn } from '../lib/lines';
+import { LineError, lineWarnings, linesOf, lockLine, queueLineEdit, saveLine, saveLineSubtitle, usedIn } from '../lib/lines';
 import { heavy } from '../lib/heavy';
 
 const STATUSES = ['draft', 'published', 'hidden'];
@@ -147,7 +147,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const items = await database('il_issues as i').join('il_lessons as l', 'l.id', 'i.lesson_id')
 			.leftJoin('il_sentences_v as s', function (this: any) { this.on('s.lesson_id', 'i.lesson_id').andOn('s.n', 'i.sentence_n'); })
 			.leftJoin('directus_users as u', 'u.id', 'i.user_id')
-			.select('i.id', 'i.issue', 'i.comment', 'i.typed', 'i.status', 'i.sentence_n', 'i.date_created', 'l.id as lesson_id', 'l.title', 's.text as sentence', 'u.email')
+			.select('i.id', 'i.issue', 'i.comment', 'i.typed', 'i.status', 'i.sentence_n', 'i.delivery', 'i.date_created', 'l.id as lesson_id', 'l.title', 's.text as sentence', 'u.email')
 			.where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
 		return res.json({ success: true, data: { items } });
 	}));
@@ -297,7 +297,14 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 				WHERE a.goes >= 2 AND (a.first_go = 1 OR a.last_go = 1) AND replace(lower(m->>'word'), chr(39), '') = ANY(s.key_words))
 			SELECT (SELECT count(DISTINCT user_id) FROM att WHERE goes >= 2)::int AS users,
 				count(*) FILTER (WHERE first_go = 1)::int AS first_missed, count(*) FILTER (WHERE last_go = 1)::int AS last_missed FROM miss`);
-		return res.json({ success: true, data: { attempts: att, stopped, ladder, feedback: { ...fb, tags, comments }, votes, again } });
+		// Each version of the passage that learners were given: how many went through it, how they scored, how many reported
+		const versions = await one(`SELECT v.version_hash AS hash, min(a.date_created) AS first_at, count(*)::int AS starts, count(a.finished_at)::int AS finished,
+				jsonb_array_length(d.content->'sentences')::int AS sentences,
+				(SELECT round(100.0 * sum(r.words_right) / nullif(sum(r.words_total), 0))::int FROM il_results r WHERE r.round = 1 AND r.attempt_id = ANY(array_agg(a.id))) AS right_pct,
+				(SELECT count(*)::int FROM il_issues i WHERE i.lesson_id = a.lesson_id AND (i.delivery->>'attempt_id')::uuid = ANY(array_agg(a.id))) AS reports
+			FROM il_attempts a JOIN il_attempt_versions v ON v.attempt_id = a.id JOIN il_delivered_versions d ON d.hash = v.version_hash
+			WHERE a.lesson_id = ? GROUP BY v.version_hash, d.content, a.lesson_id ORDER BY min(a.date_created)`);
+		return res.json({ success: true, data: { attempts: att, stopped, ladder, feedback: { ...fb, tags, comments }, votes, again, versions } });
 	}));
 
 	router.put('/admin/intensive/:id/status', staff(async (req, res) => {
@@ -501,18 +508,34 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const { text: newText, start_ms: newStart, end_ms: newEnd, ...own } = patch;
 		let saved: any = null;
 		try {
-			if (Object.keys(own).length) await database('il_sentences').where('id', sid).update(own);
-			if (newText !== undefined || newStart !== undefined || newEnd !== undefined) {
-				if (!s.line_id) await database('il_sentences').where('id', sid).update({ text: newText ?? s.text, start_ms: newStart ?? s.start_ms, end_ms: newEnd ?? s.end_ms });
-				else saved = await saveLine(database, s.line_id, { text: newText, start_ms: newStart, end_ms: newEnd }, { translationsOk: !!body.translations_ok });
-			}
-			// The subtitle is the line's: written only when changed, after the English, so it counts as made from the new text
-			if (newSub !== undefined && s.line_id && newSub !== (s.sub_any ?? '')) await putSub(database, s.line_id, 'vi-VN', newSub);
+			await database.transaction(async (trx: any) => {
+				const expected = body.expected ?? { text: s.text, start_ms: s.start_ms, end_ms: s.end_ms };
+				if (s.line_id) await lockLine(trx, s.line_id, expected);
+				const subtitle = newSub !== undefined && (body.confirm_sub === true || newSub !== (s.sub_any ?? ''))
+					? { lang: 'vi-VN', text: newSub, expectedText: body.expected_sub === undefined ? (s.sub_any ?? null) : body.expected_sub }
+					: undefined;
+				const linePatch = { text: newText, start_ms: newStart, end_ms: newEnd };
+				if (s.line_id) {
+					const intensive = Object.keys(own).length
+						? { id: sid, lessonId: id, expected: { part: s.part, traps: s.traps, key_words: s.key_words }, patch: own }
+						: undefined;
+					saved = await queueLineEdit(trx, s.line_id, linePatch, { expected, subtitle, intensive, author: String(req.accountability.user) });
+					if (saved) return;
+				}
+				if (Object.keys(own).length) await trx('il_sentences').where('id', sid).update(own);
+				if (newText !== undefined || newStart !== undefined || newEnd !== undefined) {
+					if (!s.line_id) await trx('il_sentences').where('id', sid).update({ text: newText ?? s.text, start_ms: newStart ?? s.start_ms, end_ms: newEnd ?? s.end_ms });
+					else saved = await saveLine(trx, s.line_id, { text: newText, start_ms: newStart, end_ms: newEnd }, { subtitle });
+				} else if (s.line_id && subtitle) {
+					await saveLineSubtitle(trx, s.line_id, subtitle);
+				}
+				await trx('il_lessons').where('id', id).update({ date_updated: trx.fn.now() });
+			});
 		} catch (error) {
 			if (error instanceof LineError) return res.status(error.status).json({ success: false, message: error.message });
 			throw error;
 		}
-		await database('il_lessons').where('id', id).update({ date_updated: database.fn.now() });
+		if (saved?.pending_review) return res.json({ success: true, data: saved });
 		if (patch.key_words?.length) pickClips();
 		const row = await database('il_sentences_v').where('id', sid).first();
 		return res.json({ success: true, data: { ...row, sub: row.sub_any, used_in: (saved?.used_in || []).filter((u: any) => !(u.kind === 'intensive' && u.id === id)), warnings: lineWarnings(row.text, row.start_ms, row.end_ms) } });

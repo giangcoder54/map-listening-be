@@ -162,11 +162,11 @@ test('extra session, skip a level, move down, buy a missed test, ranking', async
 		const before = await coins();
 		const extra = await extraSession(trx, u);
 		assert.notEqual(extra.id, first.id);
-		assert.equal(await coins(), before - 10);
+		assert.equal(await coins(), before - 40);
 		assert.equal((await extraSession(trx, u)).id, extra.id, 'asked twice, charged once');
-		assert.equal(await coins(), before - 10);
+		assert.equal(await coins(), before - 40);
 		await finishAll(extra.id, true);
-		assert.equal(await coins(), before - 10, 'an extra session earns nothing');
+		assert.equal(await coins(), before - 40, 'an extra session earns nothing');
 
 		// two sessions all right: the free test to skip the level
 		await trx.raw(`UPDATE learn_items SET state = 'test' WHERE id IN (
@@ -196,7 +196,7 @@ test('extra session, skip a level, move down, buy a missed test, ranking', async
 		const friday = new Date(monday.getTime() + 4 * 86_400_000 + 3_600_000);
 		assert.equal(await buyOffer(trx, u, 4, tuesday), null, 'new this week: nothing to buy');
 		await trx.raw(`INSERT INTO plan_weeks (user_id, week_start, level, focus) VALUES (?, ?::date - 7, 4, 'M3')`, [u, weekStartOf()]);
-		assert.deepEqual(await buyOffer(trx, u, 4, tuesday), { price: 50 });
+		assert.deepEqual(await buyOffer(trx, u, 4, tuesday), { price: 60 });
 		assert.equal(await buyOffer(trx, u, 4, friday), null);
 
 		assert.equal(typeof (await rankWindows(trx, 50)), 'number');
@@ -370,15 +370,15 @@ test('the week: a missed day is bought once and pays nothing, Friday reviews, th
 		go(1);
 		const tue: any = await today(trx, u, 'vi-VN');
 		assert.notEqual(tue.session.id, mon, 'a new day, a new session');
-		assert.deepEqual([tue.week[0].state, tue.week[0].price], ['missed', 10]);
+		assert.deepEqual([tue.week[0].state, tue.week[0].price], ['missed', 40]);
 
 		assert.equal((await buySession(trx, u, dayOf(0))).id, mon, 'Monday comes back as it was');
-		assert.equal(await coins(), 90);
+		assert.equal(await coins(), 60);
 		assert.equal((await buySession(trx, u, dayOf(0))).id, mon);
-		assert.equal(await coins(), 90, 'paid once');
+		assert.equal(await coins(), 60, 'paid once');
 		assert.equal((await today(trx, u, 'vi-VN') as any).session.id, mon, 'the bought one first');
 		await finishAll(mon);
-		assert.equal(await coins(), 90, 'a bought session pays nothing');
+		assert.equal(await coins(), 60, 'a bought session pays nothing');
 		assert.equal((await today(trx, u, 'vi-VN') as any).session.id, tue.session.id, 'then today, as it was left');
 		await finishAll(tue.session.id);
 		await assert.rejects(buySession(trx, u, dayOf(0)), /NOT_FOR_SALE/);

@@ -18,6 +18,7 @@
  *
  * Guests can play free lessons; nothing is saved for them. A premium lesson needs Premium or Kim cương (lib/gems/contentUnlocks.ts).
  */
+import { createHash } from 'node:crypto';
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { linesOf, plainTr, subsOfLines } from '../lib/lines';
 import { BASE_LANG, EL, RESUME_DAYS, isGood, langOf, levelRowOf, moveAfter, testedLevelOf, thumbOf } from '../lib/extensive';
@@ -44,6 +45,10 @@ const sqlUuid = (id: string) => {
 };
 
 type Cue = { id: string; start: number; end: number; text: string };
+type IssuedQuestion = {
+	id: string; prompt: string | null; options: (string | null)[]; kind: string;
+	key: { answer: number; explain: string | null } & ReturnType<typeof answerIn>;
+};
 /** The lines that hold a question's answer, each with its translation: what the answer box lists. `own`: its rows of
  *  question_lines; a question without any (not worked out yet) takes the lines its answer times touch.
  *  `line` is the same as one piece, for app versions from before `lines` */
@@ -70,12 +75,12 @@ export function registerExtensiveRoutes(router: any, context: any) {
 	};
 	const userOf = (req: any) => (req.accountability?.user as string | undefined) || null;
 	/** The lines that hold the answer of each of these questions (question_lines), in time order */
-	const ownLines = async (ids: string[]): Promise<(Cue & { qid: string })[]> => !ids.length ? [] : database('question_lines as k').join('video_lines as v', 'v.id', 'k.line_id')
+	const ownLines = async (ids: string[], db = database): Promise<(Cue & { qid: string })[]> => !ids.length ? [] : db('question_lines as k').join('video_lines as v', 'v.id', 'k.line_id')
 		.where('k.source', 'el_question').whereIn('k.source_id', ids).orderBy('v.start_ms').select('k.source_id as qid', 'v.id', 'v.start_ms as start', 'v.end_ms as end', 'v.text');
 	/** Learner text in another language (Vietnamese is in the base columns) */
-	const trOf = async (lessonId: string, lang: string) => {
+	const trOf = async (lessonId: string, lang: string, db = database) => {
 		if (lang === BASE_LANG) return null;
-		const rows = await database('el_translations').select('key', 'text').where({ lesson_id: lessonId, lang });
+		const rows = await db('el_translations').select('key', 'text').where({ lesson_id: lessonId, lang });
 		return new Map<string, string>(rows.map((r: any) => [r.key, r.text]));
 	};
 	const pick = (tr: Map<string, string> | null, key: string, base: string | null) => (tr ? tr.get(key) ?? null : base);
@@ -210,60 +215,74 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { items: rows.map((r: any) => card(r, acc)), total: rows[0]?.full_count || 0, page, limit } });
 	}));
 
-	const findLesson = (key: string) => {
+	const findLesson = (key: string, db = database) => {
 		if (!KEY_RE.test(key) && !UUID_RE.test(key)) return null;
-		return database('el_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
+		return db('el_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.title as video_title')
 			.where(UUID_RE.test(key) ? 'l.id' : 'l.short_id', key).first();
 	};
 
+	// The same content projection powers the public lesson and the version assigned to an attempt.
+	const playbackOf = async (db: any, l: any, lang: string, tr: Map<string, string> | null, locked: boolean) => {
+		const [segments, questions, lines] = await Promise.all([
+			db('el_segments').where('lesson_id', l.id).orderBy('n'),
+			locked ? [] : db('el_questions').select('id', 'segment_id', 'n', 'prompt', 'options', 'kind', 'answer', 'explain', 'answer_start', 'answer_end').where('lesson_id', l.id).orderBy('n'),
+			locked ? [] : linesOf(db, l.source_video_id, l.start_ms, l.end_ms),
+		]);
+		const own = await ownLines(questions.map((x: any) => x.id), db);
+		const subs = await subsOfLines(db, [...lines, ...own].map((c) => c.id), lang);
+		const q = (x: any): IssuedQuestion => ({
+			id: x.id as string, prompt: pickOr(tr, `q:${x.id}:prompt`, x.prompt),
+			options: (x.options as string[]).map((o, i) => pickOr(tr, `q:${x.id}:o${i}`, o)), kind: x.kind,
+			key: {
+				answer: x.answer as number, explain: pickOr(tr, `q:${x.id}:explain`, x.explain),
+				...answerIn(x, own.filter((r) => r.qid === x.id), lines, subs),
+			},
+		});
+		const final = questions.find((x: any) => !x.segment_id);
+		return {
+			video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, preview_questions: !!l.preview_questions,
+			segments: (segments as { id: string; n: number; start_ms: number; end_ms: number }[]).map((s) => ({ n: s.n, start: s.start_ms, end: s.end_ms, questions: questions.filter((x: any) => x.segment_id === s.id).map(q) })),
+			final: final ? q(final) : null,
+			lines: lines.map(({ id, ...cue }) => ({ ...cue, tr: subs.get(id)?.text ?? null })),
+		};
+	};
+	type Playback = Awaited<ReturnType<typeof playbackOf>>;
+	const versionOf = async (db: any, id: string): Promise<Playback | null> =>
+		(await db('el_attempt_versions as av').join('el_delivered_versions as v', 'v.hash', 'av.version_hash')
+			.where('av.attempt_id', id).first('v.content'))?.content ?? null;
+	const openOf = (db: any, userId: string, lessonId: string) => db('el_attempts').select('id', 'part')
+		.where({ user_id: userId, lesson_id: lessonId }).whereNull('finished_at')
+		.where('date_created', '>', db.raw(`now() - interval '${RESUME_DAYS} days'`)).orderBy('date_created', 'desc').first();
+	const questionsOfPlayback = (p: Playback): IssuedQuestion[] => [...p.segments.flatMap((segment) => segment.questions), ...(p.final ? [p.final] : [])];
+	const pinnedMissed = (version: Playback, answers: Record<string, { right: boolean }>) =>
+		questionsOfPlayback(version).filter((q) => answers[q.id] && !answers[q.id].right)
+			.map((q) => ({ question_id: q.id, answer: q.key.answer, line: q.key.line, lines: q.key.lines }));
+
 	router.get('/extensive/lessons/:key', wrap('lesson', async (req, res) => {
 		const userId = userOf(req);
 		const l = await findLesson(String(req.params.key));
-		// Editors can open drafts (the admin preview)
+		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
+		const open = userId ? await openOf(database, userId, l.id) : null;
+		const version = open ? await versionOf(database, open.id) : null;
 		const staff = isStaff(req.accountability);
-		if (!l || (l.status !== 'published' && !(staff && req.query?.preview))) return res.status(404).json({ success: false, message: 'Not found' });
+		if (!version && l.status !== 'published' && !(staff && req.query?.preview)) return res.status(404).json({ success: false, message: 'Not found' });
 		const acc = await accessOf(database, userId, 'el', logger, [l.id]);
-		const locked = acc.locked(l) && !req.accountability?.admin;
+		const locked = !version && acc.locked(l) && !req.accountability?.admin;
 		const lang = langOf(req.query?.lang);
-		const [segments, questions, me, vocab, notes, tr, open, finished, lines] = await Promise.all([
-			database('el_segments').where('lesson_id', l.id).orderBy('n'),
-			database('el_questions').select('id', 'segment_id', 'n', 'prompt', 'options', 'kind', 'answer', 'explain', 'answer_start', 'answer_end').where('lesson_id', l.id).orderBy('n'),
+		const [me, vocab, notes, tr, finished] = await Promise.all([
 			meOf(userId),
 			database('el_vocab').select('id', 'term', 'forms').where('lesson_id', l.id),
 			database('el_notes').select('id', 'n', 'term', 'forms', 'kind', 'explain', 'before').where('lesson_id', l.id).orderBy('n'),
 			trOf(l.id, lang),
-			userId ? database('el_attempts').select('id', 'part').where({ user_id: userId, lesson_id: l.id }).whereNull('finished_at')
-				.where('date_created', '>', database.raw(`now() - interval '${RESUME_DAYS} days'`)).orderBy('date_created', 'desc').first() : null,
 			userId ? database('el_attempts').select('id').where({ user_id: userId, lesson_id: l.id }).whereNotNull('finished_at').orderBy('finished_at', 'desc').first() : null,
-			locked ? [] : linesOf(database, l.source_video_id, l.start_ms, l.end_ms),
 		]);
-		// The answer of each question (what POST /extensive/answer sends back) comes with the lesson, so the page shows right or
-		// wrong at once and saves the choice in the background. Only for a learner the lesson is open to (locked = no questions)
-		const own: (Cue & { qid: string })[] = locked ? [] : await ownLines(questions.map((x: any) => x.id));
-		const subs = locked ? new Map() : await subsOfLines(database, [...(lines as any[]), ...own].map((c) => c.id), lang);
-		const answers = new Map(locked ? [] : questions.map((x: any) => [x.id, {
-			answer: x.answer, explain: pickOr(tr, `q:${x.id}:explain`, x.explain), ...answerIn(x, own.filter((r) => r.qid === x.id), lines as any[], subs),
-		}] as const));
-		// Question text in the learner's language (keys q:<id>:prompt, q:<id>:o<i>), base text when missing
-		const q = (x: any) => ({
-			id: x.id, prompt: pickOr(tr, `q:${x.id}:prompt`, x.prompt),
-			options: (x.options as string[]).map((o, i) => pickOr(tr, `q:${x.id}:o${i}`, o)), kind: x.kind,
-			...(answers.has(x.id) ? { key: answers.get(x.id) } : {}),
-		});
-		const final = questions.find((x: any) => !x.segment_id);
+		const playback = version ?? await playbackOf(database, l, lang, tr, locked);
 		return res.json({ success: true, data: {
 			id: l.id, short_id: l.short_id, title: pickOr(tr, 'title', l.title), level: Math.min(9, l.level), topic: l.topic, intro: pickOr(tr, 'intro', l.intro), listen_for: pickOr(tr, 'listen_for', l.listen_for),
-			channel: l.channel_name, video_title: l.video_title, video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms,
+			channel: l.channel_name, video_title: l.video_title, ...playback,
 			is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,
-			preview_questions: !!l.preview_questions,
-			// A locked lesson shows its parts only: no question until it is open to this learner
-			segments: segments.map((s: any) => ({ n: s.n, start: s.start_ms, end: s.end_ms, questions: locked ? [] : questions.filter((x: any) => x.segment_id === s.id).map(q) })),
-			final: final && !locked ? q(final) : null,
-			lines: (lines as any[]).map(({ id, ...c }) => c),
-			// What to colour in the subtitles (the meanings come with /after)
 			marks: [...vocab.map((v: any) => ({ k: 'v', id: v.id, forms: [v.term, ...(v.forms || [])] })), ...notes.map((n: any) => ({ k: 'n', id: n.id, forms: [n.term, ...(n.forms || [])] }))],
-			// Shown before listening: only what the learner needs to follow the talk
 			notes_before: locked ? [] : notes.filter((n: any) => n.before).map((n: any) => ({ id: n.id, term: n.term, kind: n.kind, explain: pickOr(tr, `note:${n.n}`, n.explain) })).filter((n: any) => n.explain),
 			progress: { unfinished: open ? { attempt_id: open.id, part: open.part } : null, finished: !!finished, last_id: finished?.id ?? null },
 			me,
@@ -273,24 +292,36 @@ export function registerExtensiveRoutes(router: any, context: any) {
 	router.post('/extensive/lessons/:key/start', wrap('start', async (req, res) => {
 		const userId = userOf(req);
 		if (!userId) return res.json({ success: true, data: { attempt_id: null, part: 0 } });
-		const l = await findLesson(String(req.params.key));
-		if (!l || l.status !== 'published') return res.status(404).json({ success: false, message: 'Not found' });
-		if ((await accessOf(database, userId, 'el', logger, [l.id])).locked(l)) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
-		const where = { user_id: userId, lesson_id: l.id };
-		const open = await database('el_attempts').select('id', 'part').where(where).whereNull('finished_at')
-			.where('date_created', '>', database.raw(`now() - interval '${RESUME_DAYS} days'`)).orderBy('date_created', 'desc').first();
-		if (open && req.body?.mode === 'resume') return res.json({ success: true, data: { attempt_id: open.id, part: open.part } });
-		// A fresh start drops the unfinished tries. Already finished once: this one is a redo
-		await database('el_attempts').where(where).whereNull('finished_at').delete();
-		const finished = await database('el_attempts').select('id').where(where).whereNotNull('finished_at').first();
-		const total = await database('el_questions').where('lesson_id', l.id).count('* as n').first();
-		const [row] = await database('el_attempts').insert({ ...where, level: l.level, total: Number(total?.n || 0), kind: finished ? 'redo' : 'first' }).returning('id');
-		return res.json({ success: true, data: { attempt_id: row.id ?? row, part: 0 } });
+		const issued = await database.transaction(async (trx: any) => {
+			await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`el-start:${userId}`]);
+			const l = await findLesson(String(req.params.key), trx);
+			if (!l) return { status: 404 };
+			const where = { user_id: userId, lesson_id: l.id };
+			const open = req.body?.mode === 'restart' ? null : await openOf(trx, userId, l.id);
+			const playback = open ? await versionOf(trx, open.id) : null;
+			if (playback) return { data: { attempt_id: open.id, part: open.part, playback } };
+			if (l.status !== 'published') return { status: 404 };
+			if ((await accessOf(trx, userId, 'el', logger, [l.id])).locked(l)) return { status: 403 };
+			if (open && req.body?.mode === 'resume') return { data: { attempt_id: open.id, part: open.part } };
+			const lang = reqLang(req);
+			const content = await playbackOf(trx, l, lang, await trOf(l.id, lang, trx), false);
+			await trx('el_attempts').where(where).whereNull('finished_at').delete();
+			const finished = await trx('el_attempts').select('id').where(where).whereNotNull('finished_at').first();
+			const [row] = await trx('el_attempts').insert({ ...where, level: l.level, total: questionsOfPlayback(content).length, kind: finished ? 'redo' : 'first' }).returning('id');
+			const serialized = JSON.stringify(content);
+			const hash = createHash('sha256').update(serialized).digest('hex');
+			await trx('el_delivered_versions').insert({ hash, content: serialized }).onConflict('hash').ignore();
+			await trx('el_attempt_versions').insert({ attempt_id: row.id, version_hash: hash });
+			return { data: { attempt_id: row.id, part: 0, playback: content } };
+		});
+		if (issued.status === 404) return res.status(404).json({ success: false, message: 'Not found' });
+		if (issued.status === 403) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
+		return res.json({ success: true, data: issued.data });
 	}));
 
 	const ownAttempt = async (req: any) => {
 		const userId = userOf(req);
-		const id = String(req.params?.id || req.body?.attempt_id || '');
+		const id = String(req.params?.id || req.body?.attempt_id || req.query?.attempt_id || '');
 		if (!userId || !UUID_RE.test(id)) return null;
 		return database('el_attempts').where({ id, user_id: userId }).first();
 	};
@@ -299,6 +330,19 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const id = String(req.body?.question_id || '');
 		const choice = Number(req.body?.choice);
 		if (!UUID_RE.test(id) || !Number.isInteger(choice)) return res.status(400).json({ success: false, message: 'Bad answer' });
+		const attempt = await ownAttempt(req);
+		const version = attempt ? await versionOf(database, attempt.id) : null;
+		if (version) {
+			const question = questionsOfPlayback(version).find((item) => item.id === id);
+			if (!question) return res.status(404).json({ success: false, message: 'Not found' });
+			if (choice < 0 || choice >= question.options.length) return res.status(400).json({ success: false, message: 'Bad answer' });
+			const right = choice === question.key.answer;
+			if (!attempt.finished_at) {
+				await database.raw(`UPDATE el_attempts SET answers = answers || jsonb_build_object(?::text, jsonb_build_object('choice', ?::int, 'right', ?::boolean))
+					WHERE id = ? AND finished_at IS NULL AND NOT jsonb_exists(answers, ?)`, [id, choice, right, attempt.id, id]);
+			}
+			return res.json({ success: true, data: { right, ...question.key } });
+		}
 		const q = await database('el_questions as q').join('el_lessons as l', 'l.id', 'q.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
 			.select('q.*', 'l.is_premium', 'l.status', 'l.source_video_id').where('q.id', id).first();
 		if (!q || (q.status !== 'published' && !isStaff(req.accountability))) return res.status(404).json({ success: false, message: 'Not found' });
@@ -307,11 +351,10 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
 		}
 		const right = choice === q.answer;
-		const attempt = await ownAttempt(req);
 		if (attempt && attempt.lesson_id === q.lesson_id && !attempt.finished_at) {
 			// The first answer counts
 			await database.raw(`UPDATE el_attempts SET answers = answers || jsonb_build_object(?::text, jsonb_build_object('choice', ?::int, 'right', ?::boolean))
-				WHERE id = ? AND NOT jsonb_exists(answers, ?)`, [id, choice, right, attempt.id, id]);
+				WHERE id = ? AND finished_at IS NULL AND NOT jsonb_exists(answers, ?)`, [id, choice, right, attempt.id, id]);
 		}
 		return res.json({ success: true, data: {
 			right, answer: q.answer, explain: pickOr(await trOf(q.lesson_id, reqLang(req)), `q:${id}:explain`, q.explain),
@@ -349,17 +392,33 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		return Promise.all(rows.map(async (q: any) => ({ question_id: q.id, answer: q.answer, ...(await answerOf(q, lang)) })));
 	};
 
+	router.get('/extensive/attempts/:id', wrap('attempt', async (req, res) => {
+		const a = await ownAttempt(req);
+		if (!a?.finished_at) return res.status(404).json({ success: false, message: 'Not found' });
+		const version = await versionOf(database, a.id);
+		const answers = a.answers || {};
+		const missed = version ? pinnedMissed(version, answers) : await missedOf(answers, a.lesson_id, reqLang(req));
+		return res.json({ success: true, data: {
+			lesson_id: a.lesson_id, right: a.right_count ?? 0, total: a.total ?? 0, move: a.move ?? 0,
+			level_before: null, level_after: null, xp: 0, week_s: 0, next: [], missed, redo: a.kind === 'redo',
+			playback: version ?? undefined,
+		} });
+	}));
+
 	router.post('/extensive/attempts/:id/finish', wrap('finish', async (req, res) => {
 		const userId = userOf(req)!;
 		const a = await ownAttempt(req);
 		if (!a) return res.status(404).json({ success: false, message: 'Not found' });
 		const lesson = await database('el_lessons').select('id', 'end_ms', 'start_ms', 'level', 'topic').where('id', a.lesson_id).first();
-		const maxS = Math.round((lesson.end_ms - lesson.start_ms) / 1000) * 3;
+		const version = await versionOf(database, a.id);
+		const maxS = Math.round(((version?.end ?? lesson.end_ms) - (version?.start ?? lesson.start_ms)) / 1000) * 3;
 		const listened = Math.max(0, Math.min(maxS, Math.round(Number(req.body?.listened_s) || 0)));
 		const answers = a.answers || {};
 		const right = Object.values(answers).filter((x: any) => x?.right).length;
-		const total = a.total || Object.keys(answers).length;
-		const missed = await missedOf(answers, a.lesson_id, reqLang(req));
+		const total = version ? questionsOfPlayback(version).length : a.total || Object.keys(answers).length;
+		const missed = version
+			? pinnedMissed(version, answers)
+			: await missedOf(answers, a.lesson_id, reqLang(req));
 
 		// A redo counts the minutes only: no XP, no Level move
 		if (a.kind === 'redo' && !a.finished_at) {
@@ -386,7 +445,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			const after = Math.min(9, Math.max(1, before + move));
 			await trx('el_attempts').where('id', a.id).update({ move });
 			// Each question answered is one place of "understanding": right or wrong (MEANING), at the lesson's level on the 1-9 scale
-			const places = Object.values(answers).map((x: any) => ({ group: 'MEANING', family: 'M1' as string | null, value: (x?.right ? 1 : 0) as 0 | 1, itemLevel: Math.min(9, lesson.level || 1), wpm: null, accent: 'us' }));
+			const places = Object.values(answers).map((x: any) => ({ group: 'MEANING', family: 'M1' as string | null, value: (x?.right ? 1 : 0) as 0 | 1, itemLevel: Math.min(9, (version ? a.level : lesson.level) || 1), wpm: null, accent: 'us' }));
 			if (places.length) await trx.transaction((t: any) => applyEvidence(t, userId, 'el', a.id, places)).catch(() => null); // a savepoint: a failure here never undoes the finish
 			if (move) {
 				const history = [...(row.history || []), { at: new Date().toISOString(), from: row.level, to: after, attempt: a.id }].slice(-50);
@@ -401,7 +460,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		let skills: any[] = [];
 		if (!result.again) {
 			// Level system: each question is a place of the shared index; a failure here never blocks finishing
-			const rec = await recordAnswers(database, userId, Object.entries(answers).map(([id, x]: [string, any]) => ({ item: { source: 'el_question' as const, sourceId: id }, right: !!x?.right, assisted: !!a.subs_used })))
+			const rec = await recordAnswers(database, userId, Object.entries(answers).map(([id, x]: [string, any]) => ({ item: { source: 'el_question' as const, sourceId: id }, right: !!x?.right, assisted: !!a.subs_used })), { practice: true })
 				.catch((e: any) => { logger?.error?.(`[level] el answers: ${e?.message}`); return null; });
 			skills = await namedMoves(database, rec?.moves, reqLang(req)).catch(() => []);
 			const first = !(await database('el_attempts').where({ user_id: userId, lesson_id: a.lesson_id }).whereNotNull('finished_at').whereNot('id', a.id).first());
@@ -468,8 +527,10 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const userId = userOf(req);
 		const l = await findLesson(String(req.params.key));
 		const staff = isStaff(req.accountability);
-		if (!l || (l.status !== 'published' && !(staff && req.query?.preview))) return res.status(404).json({ success: false, message: 'Not found' });
-		if ((await accessOf(database, userId, 'el', logger, [l.id])).locked(l) && !req.accountability?.admin) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Premium only' });
+		const attempt = l && req.query?.attempt_id ? await ownAttempt(req) : null;
+		const version = attempt && attempt.lesson_id === l?.id ? await versionOf(database, attempt.id) : null;
+		if (!l || (!version && (l.status !== 'published' && !(staff && req.query?.preview)))) return res.status(404).json({ success: false, message: 'Not found' });
+		if (!version && (await accessOf(database, userId, 'el', logger, [l.id])).locked(l) && !req.accountability?.admin) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Premium only' });
 		const lang = langOf(req.query?.lang);
 		const [vocab, notes, tr, saved] = await Promise.all([
 			database('el_vocab').where('lesson_id', l.id).orderBy('n'),
@@ -484,7 +545,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const within = (from: number, to: number) => all.filter((c) => c.end > from && c.start < to);
 		const range = within(l.start_ms, l.end_ms);
 		// Each line's translation in the learner's language (video_line_translations; a stale one stays hidden)
-		const subOf = await subsOfLines(database, range.map((c) => c.id), lang);
+		const subOf = version ? new Map() : await subsOfLines(database, range.map((c) => c.id), lang);
 		const exploreList: string[] = (l.explore || []).map((t: string, i: number) => pick(tr, `explore:${i}`, t)).filter(Boolean);
 		const series = await seriesOf(l, userId, lang, staff && !!req.query?.preview);
 		return res.json({ success: true, data: {
@@ -496,7 +557,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			}).filter((v: any) => v.meaning),
 			notes: notes.map((n: any) => ({ id: n.id, term: n.term, forms: n.forms || [], kind: n.kind, explain: pick(tr, `note:${n.n}`, n.explain), extra: pick(tr, `note_extra:${n.n}`, n.extra) })).filter((n: any) => n.explain),
 			// The transcript with its translation; `tr` is null when this language has none yet
-			lines: range.map(({ id, ...c }) => ({ ...c, tr: subOf.get(id)?.text ?? null })),
+			lines: version?.lines ?? range.map(({ id, ...c }) => ({ ...c, tr: subOf.get(id)?.text ?? null })),
 		} });
 	}));
 
@@ -509,7 +570,16 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const issue = String(req.body?.issue || '');
 		if (!['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'].includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
 		const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 2000) || null : null;
-		await database('el_issues').insert({ lesson_id: l.id, user_id: userId, issue, comment });
+		// What the learner was given: read from the attempt's pinned version (own attempt of this lesson only), never from the client
+		let delivery: Record<string, unknown> | null = null;
+		const attempt = await ownAttempt(req);
+		const version = attempt && attempt.lesson_id === l.id ? await versionOf(database, attempt.id) : null;
+		if (attempt && version) {
+			const qid = String(req.body?.question_id || '');
+			const q = UUID_RE.test(qid) ? questionsOfPlayback(version).find((x) => x.id === qid) : null;
+			delivery = { attempt_id: attempt.id, video_id: version.video_id, ...(q ? { question: { id: q.id, prompt: q.prompt, options: q.options, answer: q.key.answer, explain: q.key.explain } } : {}) };
+		}
+		await database('el_issues').insert({ lesson_id: l.id, user_id: userId, issue, comment, delivery: delivery ? JSON.stringify(delivery) : null });
 		return res.json({ success: true });
 	}));
 

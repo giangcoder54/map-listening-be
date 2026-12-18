@@ -8,6 +8,7 @@
  * database/migrations/2027-02-07_word_levels.sql). The team sets the level and the meaning in
  * /admin/library?tab=words; a word with no level is not asked.
  */
+import { saveSenseReview } from '../senseReview';
 import { vnDay } from '../days';
 import { plainTr, subsOfLines } from '../lines';
 import type { Question } from './levelQuestions';
@@ -34,8 +35,12 @@ const KNOWN_UP = 6;
  */
 async function bandsFor(db: Db, userId: string, level: number): Promise<{ bands: string[]; moved: boolean }> {
 	const res = await db.raw(`
-		WITH met AS (
+		WITH known AS (
 			SELECT entry_id FROM lex_known WHERE user_id = :userId
+			UNION
+			SELECT s.entry_id FROM learner_known_senses k JOIN lex_senses s ON s.id = k.sense_id WHERE k.user_id = :userId
+		), met AS (
+			SELECT entry_id FROM known
 			UNION
 			SELECT o.entry_id FROM plan_sessions s
 			CROSS JOIN LATERAL jsonb_array_elements(s.stages) st
@@ -45,7 +50,7 @@ async function bandsFor(db: Db, userId: string, level: number): Promise<{ bands:
 		)
 		SELECT e.cefr, count(*) AS met, count(k.entry_id) AS known
 		FROM met JOIN lex_entries e ON e.id = met.entry_id
-		LEFT JOIN lex_known k ON k.user_id = :userId AND k.entry_id = e.id
+		LEFT JOIN known k ON k.entry_id = e.id
 		GROUP BY e.cefr`, { userId });
 	const passed = (band: string) => res.rows.some((r: any) => r.cefr === band && Number(r.known) >= KNOWN_UP && Number(r.known) * 2 > Number(r.met));
 	const own = BANDS[level] ?? BANDS[5]!;
@@ -56,8 +61,11 @@ async function bandsFor(db: Db, userId: string, level: number): Promise<{ bands:
 
 /** New words a learner may learn on My words in one Vietnam day (the session's own new words are not counted) */
 export const NEW_WORDS_A_DAY = 10;
-export async function newWordsLeft(db: Db, userId: string): Promise<number> {
-	const row = await db('user_words').where({ user_id: userId, learnt_on: vnDay() }).count('* as n').first();
+export async function newWordsLeft(db: Db, userId: string, day = vnDay()): Promise<number> {
+	const row = (await db.raw(`
+		SELECT (SELECT count(*) FROM user_words WHERE user_id = :userId AND learnt_on = :day)
+		     + (SELECT count(*) FROM learner_sense_lessons WHERE user_id = :userId AND learnt_on = :day) AS n
+	`, { userId, day })).rows[0];
 	return Math.max(0, NEW_WORDS_A_DAY - (Number(row?.n) || 0));
 }
 
@@ -104,18 +112,20 @@ async function pickOf(db: Db, userId: string, { bands, moved }: { bands: string[
 	const order = moved ? 'cefr = :first DESC, today DESC' : 'today DESC, cefr = :first DESC';
 	const res = await db.raw(`
 		WITH taught AS (
-			SELECT o.entry_id FROM plan_sessions s
+			SELECT x.id::uuid AS occurrence_id, pc.content #>> ARRAY['entries', x.id, 'question', 'sense_id'] AS sense_id
+			FROM plan_sessions s LEFT JOIN plan_session_content pc ON pc.session_id = s.id
 			CROSS JOIN LATERAL jsonb_array_elements(s.stages) st
-			CROSS JOIN LATERAL jsonb_array_elements_text((st->'items') || coalesce(st->'skipped', '[]'::jsonb)) x
-			JOIN lex_occurrences o ON o.id = x::uuid
+			CROSS JOIN LATERAL jsonb_array_elements_text((st->'items') || coalesce(st->'skipped', '[]'::jsonb)) AS x(id)
 			WHERE s.user_id = :userId AND s.status <> 'dropped' AND st->>'key' = 'words'
 		), places AS (
 			SELECT DISTINCT ON (e.id) o.id, e.cefr, coalesce(sv.id = ANY(:videos::uuid[]), false) AS today
 			${PLACES}
 			WHERE e.kind = ANY(:kinds) AND e.cefr = ANY(:bands)
-				AND e.id NOT IN (SELECT entry_id FROM taught)
-				AND NOT EXISTS (SELECT 1 FROM lex_known k WHERE k.user_id = :userId AND k.entry_id = e.id)
-				AND NOT EXISTS (SELECT 1 FROM user_words w WHERE w.user_id = :userId AND w.word = e.norm)
+				AND NOT EXISTS (SELECT 1 FROM taught h WHERE h.sense_id = o.sense_id::text OR (h.sense_id IS NULL AND h.occurrence_id = o.id))
+				AND NOT EXISTS (SELECT 1 FROM learner_known_senses k WHERE k.user_id = :userId AND k.sense_id = o.sense_id)
+				AND NOT EXISTS (SELECT 1 FROM learner_sense_reviews r WHERE r.user_id = :userId AND r.sense_id = o.sense_id)
+				AND NOT EXISTS (SELECT 1 FROM video_content_pool_uses u WHERE u.video_id = coalesce(l.source_video_id, o.source_video_id) AND u.pool = 'test')
+				AND NOT EXISTS (SELECT 1 FROM video_content_pool p WHERE p.video_id = coalesce(l.source_video_id, o.source_video_id) AND p.pool = 'test')
 			ORDER BY e.id, coalesce(sv.id = ANY(:videos::uuid[]), false) DESC, random()
 		)
 		SELECT id FROM places ORDER BY ${order}, random() LIMIT :n`,
@@ -273,7 +283,7 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 	const out = new Map<string, Question>();
 	if (!ids.length) return out;
 	const rows = (await db.raw(`
-		SELECT o.id, o.owner_type, o.start_ms, o.end_ms, coalesce(vl.text, o.line_text) AS line_text, o.line_id, o.line_tr, o.surface, o.sense_id, e.id AS entry_id, e.kind, e.lemma, e.ipa_us, s.pos, s.source, s.example_en, s.gloss_en, t.short, t.meaning,
+		SELECT o.id, o.owner_type, o.start_ms, o.end_ms, coalesce(vl.text, o.line_text) AS line_text, o.line_id, o.line_tr, o.surface, o.sense_id, o.cover_video, e.id AS entry_id, e.kind, e.lemma, e.ipa_us, s.pos, s.source, s.example_en, s.gloss_en, t.short, t.meaning,
 			t.example_tr, sv.id AS video, sv.youtube_video_id, sv.has_burned_subs, sv.transcript
 		${PLACES}
 		LEFT JOIN video_lines vl ON vl.id = o.line_id
@@ -316,8 +326,9 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 		const notes: any[] = await db('lex_notes').where({ occurrence_id: r.id }).whereIn('lang', [lang, 'en-US']);
 		const note = notes.find((x) => x.lang === lang) ?? notes.find((x) => x.lang === 'en-US');
 		out.set(r.id, {
-			id: r.id, family: 'V1', video_id: voiced ? '' : r.youtube_video_id, start: said.start, end: said.end, burned: !!r.has_burned_subs,
-			prompt: '', word: String(r.lemma), ipa: r.ipa_us || null, meaning: right, meaning_en: !fallback && r.gloss_en ? String(r.gloss_en) : null, pos: r.pos || null,
+			id: r.id, family: 'V1', video_id: voiced ? '' : r.youtube_video_id, start: said.start, end: said.end,
+			cover_video: !!r.cover_video, burned: !!r.has_burned_subs || !!r.cover_video,
+			prompt: '', word: String(r.lemma), sense_id: r.sense_id, ipa: r.ipa_us || null, meaning: right, meaning_en: !fallback && r.gloss_en ? String(r.gloss_en) : null, pos: r.pos || null,
 			line_tr: voiced ? own?.example_tr || (fallback ? null : r.example_tr) || null : clip ? ((r.line_id ? subText(subs.get(r.line_id)?.text) : null) || (lang === BASE ? r.line_tr || null : null)) : subText(subs.get(said.id ?? '')?.text),
 			// Only the learner's own language: another language's words are not in this translation
 			line_mark: notes.find((x) => x.lang === lang)?.mark || null,
@@ -331,15 +342,35 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 }
 
 /** A taught word joins "My words", so review brings it back from the next day (a database trigger makes its review card) */
-export async function keepWord(db: Db, userId: string, occurrenceId: string) {
+export async function keepWord(db: Db, userId: string, occurrenceId: string, issuedSenseId?: string, standalone = false) {
 	// Replayed from the sentence the question played, not from the saved time (which can miss the word)
 	const q = (await wordQuestions(db, [occurrenceId], BASE)).get(occurrenceId);
-	if (!q) return;
-	await db.raw(`
-		INSERT INTO user_words (user_id, word, shown, forms, meaning, ipa, source, source_id, video_id, start_ms, end_ms, example)
-		SELECT ?, e.norm, e.lemma, '{}', t.meaning, e.ipa_us, CASE WHEN o.owner_type = 'word' THEN 'dict' ELSE 'extensive' END, l.id, sv.youtube_video_id, CASE WHEN o.owner_type = 'word' THEN o.start_ms ELSE ?::int END, CASE WHEN o.owner_type = 'word' THEN o.end_ms ELSE ?::int END, s.example_en
-		${PLACES}
-		JOIN lex_senses s ON s.id = o.sense_id
-		WHERE o.id = ?
-		ON CONFLICT (user_id, word) DO NOTHING`, [userId, q.start, q.end, occurrenceId]);
+	if (!q) {
+		if (standalone && issuedSenseId && await db('learner_sense_lessons').where({ user_id: userId, sense_id: issuedSenseId }).first('sense_id')) return 'saved';
+		if (!standalone && issuedSenseId) await db.transaction((trx: Db) => saveSenseReview(trx, userId, issuedSenseId));
+		return 'unavailable';
+	}
+	return db.transaction(async (trx: Db) => {
+		if (standalone) await trx('directus_users').where('id', userId).forNoKeyUpdate().first('id');
+		const occurrence = await trx('lex_occurrences').where('id', occurrenceId).first('sense_id');
+		const senseId = issuedSenseId ?? q.sense_id;
+		if (!senseId) return 'unavailable';
+		if (standalone && await trx('learner_sense_lessons').where({ user_id: userId, sense_id: senseId }).first('sense_id')) return 'saved';
+		if (occurrence?.sense_id !== senseId) {
+			if (!standalone && issuedSenseId) await saveSenseReview(trx, userId, issuedSenseId);
+			return 'unavailable';
+		}
+		const day = standalone ? vnDay() : null;
+		if (day && !await newWordsLeft(trx, userId, day)) return 'limit';
+		if (!await saveSenseReview(trx, userId, senseId, occurrenceId)) return 'unavailable';
+		await trx.raw(`
+			INSERT INTO user_words (user_id, word, shown, forms, meaning, ipa, source, source_id, video_id, start_ms, end_ms, example)
+			SELECT ?, e.norm, e.lemma, '{}', t.meaning, e.ipa_us, CASE WHEN o.owner_type = 'word' THEN 'dict' ELSE 'extensive' END, l.id, sv.youtube_video_id, CASE WHEN o.owner_type = 'word' THEN o.start_ms ELSE ?::int END, CASE WHEN o.owner_type = 'word' THEN o.end_ms ELSE ?::int END, s.example_en
+			${PLACES}
+			JOIN lex_senses s ON s.id = o.sense_id
+			WHERE o.id = ?
+			ON CONFLICT (user_id, word) DO NOTHING`, [userId, q.start, q.end, occurrenceId]);
+		if (day) await trx('learner_sense_lessons').insert({ user_id: userId, sense_id: senseId, learnt_on: day });
+		return 'saved';
+	});
 }

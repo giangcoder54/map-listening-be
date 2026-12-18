@@ -136,7 +136,7 @@ inTrx('a sitting: come back to it, the first pick stays, nobody else can touch i
 	const coins = await coinsOf(trx, u);
 	assert.deepEqual(await submitTest(trx, u, a.attempt_id, 'vi-VN'), first);
 	assert.equal(await coinsOf(trx, u), coins, 'paid once');
-	assert.equal(coins, 30);
+	assert.equal(coins, 0, 'one answer in a paper is under gems_min_pct: nothing paid, and still not twice');
 	await assert.rejects(saveTestAnswer(trx, u, a.attempt_id, { question_id: q2!.id, option_id: 'o0' }), /SUBMITTED/);
 });
 
@@ -212,7 +212,7 @@ for (const [label, wrong, passes] of [
 		assert.equal(r.passed, r.pct >= 80 && r.skills.every((s) => s.pct >= 70), 'the rule');
 		assert.equal(r.passed, passes);
 		assert.equal(await levelOf(trx, u), passes ? 4 : 3);
-		assert.equal(r.gems, passes ? 130 : 30);
+		assert.equal(r.gems, passes ? 130 : r.pct >= 50 ? 30 : 0, 'gems_min_pct: answering at random pays nothing');
 		assert.equal(r.next_focus === null, passes);
 	});
 }
@@ -269,11 +269,11 @@ inTrx('bought attempt: Monday to Wednesday, once, for a week learned and not pas
 	assert.equal((await trx('test_attempts').where('user_id', u)).length, 0, 'no paper without paying');
 	await trx('user_xp').where('user_id', u).update({ coins: 60 });
 	const a = await at(tue, () => buyTest(trx, u, 'vi-VN'));
-	assert.equal(await coinsOf(trx, u), 10);
+	assert.equal(await coinsOf(trx, u), 0);
 	// the database clock is today's, the case is on next Tuesday
 	await trx('test_attempts').where('id', a.attempt_id).update({ started_at: tue });
 	assert.equal((await at(tue, () => buyTest(trx, u, 'vi-VN'))).attempt_id, a.attempt_id, 'asked twice');
-	assert.equal(await coinsOf(trx, u), 10, 'charged once');
+	assert.equal(await coinsOf(trx, u), 0, 'charged once');
 	await age(trx, a.attempt_id, 0);
 	const r = await submitTest(trx, u, a.attempt_id, 'vi-VN');
 	assert.equal(r.gems, 0, 'a bought attempt pays no finishing reward');
@@ -341,6 +341,8 @@ inTrx('handed in by the server: unanswered questions score wrong, move no skill,
 inTrx('a paper that cannot be graded does not stop the pages', async (trx) => {
 	const u = await learner(trx);
 	const a = await sit(trx, u);
+	// an issued paper is pinned and still gradable: only an attempt without one (older) can break through its items
+	await trx('test_attempt_papers').where('attempt_id', a.attempt_id).delete();
 	await trx('test_attempts').where('id', a.attempt_id).update({ items: trx.raw(`'"broken"'::jsonb`), started_at: trx.raw(`now() - interval '2 hours'`) });
 	const errors: unknown[] = [];
 	assert.equal(await closeExpired(trx, u, (e) => errors.push(e)), 0);

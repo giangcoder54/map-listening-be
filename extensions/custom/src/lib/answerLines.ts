@@ -81,7 +81,7 @@ export async function answerLines(db: Db, questions: Question[], lang: string): 
 }
 
 /** The English that shows why the answer is right, each line to hear alone */
-export type Proof = { start: number; end: number; text: string; tr: string | null };
+export type Proof = { start: number; end: number; text: string; tr: string | null; line_id?: string };
 
 /**
  * By question id, for every question with a prompt, one row per sentence (the answer box, web components/AnswerBox.vue).
@@ -100,7 +100,7 @@ export async function proofLines(db: Db, questions: Question[], said: Map<string
 	const subs = await subsOfLines(db, rows.map((r: any) => r.line_id), lang);
 	for (const r of rows) {
 		const tr = subs.get(r.line_id)?.text;
-		out.set(r.id, [...(out.get(r.id) ?? []), { start: r.start_ms, end: r.end_ms, text: String(r.text), tr: tr ? plainTr(tr) : null }]);
+		out.set(r.id, [...(out.get(r.id) ?? []), { start: r.start_ms, end: r.end_ms, text: String(r.text), tr: tr ? plainTr(tr) : null, line_id: r.line_id }]);
 	}
 	for (const q of asked) {
 		const s = said.get(q.id);

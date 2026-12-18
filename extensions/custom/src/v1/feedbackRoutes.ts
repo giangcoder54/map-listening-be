@@ -213,6 +213,8 @@ export function registerFeedbackRoutes(router: any, context: any) {
 				if (question) qb.where('a.question', question);
 				if (answer) qb.where('a.answer', answer);
 				if (status) qb.where('a.status', status);
+				// Kho reports already copied into the question-report box (2027-03-29) are handled there
+				if (kind === 'issue') qb.whereNotExists(database('level_issues as i').select(database.raw('1')).whereRaw("i.delivery->>'legacy_answer_id' = a.id::text"));
 				return qb;
 			};
 			const [rows, total, counts, clips, goals, goalOthers, levels, goalLevels, sources, sourceOthers] = await Promise.all([

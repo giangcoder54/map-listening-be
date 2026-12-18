@@ -28,12 +28,14 @@ import { CoinError, earnCoins } from '../lib/gems/coins';
 import { unlockBankVideo } from '../lib/gems/coins';
 import { BANK, bankFormat, bankPrice, loadBankItems, type BankItem } from '../lib/bank';
 import { freeBeta, gemsOn } from '../lib/growth/growthConfig';
-import { makeRunKit, learnerOf, pickedPools, reviewOfRun, runOut } from './runKit';
+import { langOf } from '../lib/extensive';
+import { QUESTION_ISSUES, type IssueDelivery } from '../lib/issueDelivery';
+import { bankIssueQuestion, bankPoolOf, makeRunKit, learnerOf, pickedPools, reviewOfRun, runOut } from './runKit';
 
 /** The practice bank (lib/bank.ts) */
 export function registerRunPracticeRoutes(router: any, context: any) {
 	const { database } = context;
-	const { fail, coinFail, openRun } = makeRunKit(context);
+	const { fail, coinFail, openRun, loadRun } = makeRunKit(context);
 	const { bankNext, bankCtx, bankCardOf } = bankKit(context);
 
 	// ── Practice bank (lib/bank.ts) ───────────────────────────────────────
@@ -121,17 +123,61 @@ export function registerRunPracticeRoutes(router: any, context: any) {
 				await unlockBankVideo(database, learner.userId!, it.practice_id, card.price);
 			}
 			const g = await loadLessonGraph(req, context);
-			const pools = await pickedPools(database, g, [{ lesson_id: it.lesson_id } as RunItem]);
-			const clip = pools.get(it.lesson_id)?.byId.get(it.id)?.clip;
-			if (!clip) return res.status(409).json({ success: false, code: 'EMPTY_LESSON' });
 			const run = await openRun(learner, 'bank', {},
-				() => [{ clip_id: it.id, lesson_id: it.lesson_id, phase: 'practice' as const, format: bankFormat(clip, Math.floor(Math.random() * 3)), result: null }],
+				async (trx) => {
+					if (!await trx('listening_clips').where('id', it.id).forShare().first('id')) return [];
+					const found = await bankPoolOf(trx, it.lesson_id, it.id);
+					if (!found) return [];
+					const { clip, row } = found.hit;
+					return [{
+						clip_id: it.id, lesson_id: it.lesson_id, phase: 'practice', format: bankFormat(clip, Math.floor(Math.random() * 3)), result: null,
+						bank_snapshot: { row, lesson: found.pool.lesson, answer_mode: found.answerMode, revision: found.revision },
+					}];
+				},
 				{ restart: !!req.body?.restart, extra: { practice_id: it.practice_id, clip_id: it.id }, match: { clip_id: it.id } });
 			if (!run) return res.status(409).json({ success: false, code: 'EMPTY_LESSON' });
 			return res.json({ success: true, data: await runOut(database, g, run, gemsOn('stars', req.accountability)) });
 		} catch (error) {
 			if (error instanceof CoinError) return coinFail(res, error);
 			return fail(res, 'Start bank run', error);
+		}
+	});
+
+	router.post('/listening-lab/runs/:id/issue', async (req: any, res: any) => {
+		const issue = String(req.body?.issue || '');
+		if (!QUESTION_ISSUES.includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
+		try {
+			const run = await loadRun(req);
+			const item: RunItem | undefined = run?.items?.[0];
+			if (run?.mode !== 'bank' || !item?.lesson_id) return res.status(404).json({ success: false, message: 'Run not found' });
+			const pool = (await pickedPools(database, null as any, [item])).get(item.lesson_id);
+			const details = pool ? bankIssueQuestion(pool, item, langOf(req.body?.lang)) : null;
+			if (!details) return res.status(409).json({ success: false, message: 'Question unavailable' });
+			const { row, options, answer } = details;
+			const start = Math.round(Number(row.start_time) * 1000) || 0;
+			const end = Math.round(Number(row.end_time) * 1000);
+			const pinned = item.bank_snapshot;
+			const delivery: IssueDelivery = {
+				channel: 'bank', run_id: run.id, pinned: !!pinned, format: item.format,
+				lang: details.lang, version_hash: null,
+				bank_revision: pinned?.revision == null ? null : { clip_id: item.clip_id, revision: pinned.revision },
+				source: { type: 'clip', id: item.clip_id }, options,
+				answer_id: options.find((o) => o.text === answer)?.id ?? '',
+				submitted_option_id: options.find((o) => o.text === item.result?.answer)?.id ?? null,
+				lines: pinned && row.transcript && end > start ? [{ start, end, text: row.transcript, tr: null }] : [],
+			};
+			await database('level_issues').insert({
+				item_id: item.clip_id, user_id: learnerOf(req).userId, source: 'clip', issue,
+				comment: String(req.body?.comment || '').trim().slice(0, 2000) || null,
+				typed: item.result?.answer?.slice(0, 300) || null,
+				question: details.question.slice(0, 1000), answer: answer.slice(0, 500),
+				video_id: row.youtube_video_id || '', start_ms: start,
+				end_ms: row.youtube_video_id && end > start ? end : null,
+				delivery: JSON.stringify(delivery),
+			});
+			return res.json({ success: true });
+		} catch (error) {
+			return fail(res, 'Report bank question', error);
 		}
 	});
 

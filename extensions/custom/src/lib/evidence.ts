@@ -8,6 +8,7 @@
  */
 import { DEFAULT_RULES, climb, contexts, rulesOf, updateGroups, pctOfGroup, type Evidence, type Groups, type Rules } from './diag/diagScore';
 import type { Answer } from './level/ability';
+import { ilVersionOf } from './ilAttemptContent';
 
 type Db = any;
 
@@ -70,11 +71,19 @@ type Trap = { text: string; kind: string; skill?: string };
  * count as VOCAB, spelling / overload / imagine are not listening misses and stay out.
  */
 export async function intensiveEvidence(db: Db, attemptId: string, lessonId: string): Promise<Evidence[]> {
-	const lesson = await db('il_lessons').where('id', lessonId).first('accent', 'level9', 'level');
+	// An attempt with a pinned version is credited by the passage it was given (traps, speed, accent), not by the live one;
+	// a sentence edited or removed since changes nothing. Older attempts have no version and read the live rows
+	const pinned = await ilVersionOf(db, attemptId);
+	const lesson = pinned?.lesson ?? await db('il_lessons').where('id', lessonId).first('accent', 'level9', 'level');
 	const map = new Map<string, any>((await db('diag_label_map').select()).map((m: any) => [m.label, m]));
 	const skillFam = new Map<string, any>((await db('listening_skills').whereNotNull('diag_group').select('slug', 'diag_group', 'diag_family')).map((s: any) => [s.slug, s]));
-	const rows = await db('il_results as r').join('il_sentences as s', 's.id', 'r.sentence_id')
-		.where({ 'r.attempt_id': attemptId, 'r.round': 1 }).select('s.traps', 's.wpm', 's.accent', 'r.labels');
+	const results = await db('il_results as r').leftJoin('il_sentences as s', 's.id', 'r.sentence_id')
+		.where({ 'r.attempt_id': attemptId, 'r.round': 1 }).select('r.sentence_id', 's.traps', 's.wpm', 's.accent', 'r.labels');
+	const given = new Map((pinned?.sentences ?? []).map((s) => [s.id, s]));
+	const rows = results.map((r: any) => {
+		const p = given.get(r.sentence_id);
+		return p ? { ...r, traps: p.traps, wpm: p.wpm !== undefined ? p.wpm : r.wpm, accent: p.accent !== undefined ? p.accent : r.accent } : r;
+	}).filter((r: any) => r.traps);
 	const level = lesson?.level9 ?? null;
 	const out: Evidence[] = [];
 	const base = (g: string, f: string | null, value: 0 | 1, wpm: number | null, accent: string | null): Evidence => ({ group: g, family: f, value, itemLevel: level, wpm, accent });
@@ -108,8 +117,11 @@ export async function intensiveEvidence(db: Db, attemptId: string, lessonId: str
 export async function intensiveAnswers(db: Db, attemptId: string, lessonId: string): Promise<Answer[]> {
 	const attempt = await db('il_attempts').where('id', attemptId).first('gist_right');
 	const map = new Map<string, any>((await db('diag_label_map').select()).map((m: any) => [m.label, m]));
-	const rows = await db('il_results as r').join('il_sentences as s', 's.id', 'r.sentence_id')
-		.where({ 'r.attempt_id': attemptId, 'r.round': 1 }).select('r.sentence_id', 's.traps', 'r.labels');
+	const pinned = await ilVersionOf(db, attemptId);
+	const given = new Map((pinned?.sentences ?? []).map((s) => [s.id, s]));
+	const rows = (await db('il_results as r').leftJoin('il_sentences as s', 's.id', 'r.sentence_id')
+		.where({ 'r.attempt_id': attemptId, 'r.round': 1 }).select('r.sentence_id', 's.traps', 'r.labels'))
+		.map((r: any) => (given.has(r.sentence_id) ? { ...r, traps: given.get(r.sentence_id)!.traps } : r)).filter((r: any) => r.traps);
 	const out: Answer[] = [];
 	if (attempt?.gist_right != null) out.push({ item: { source: 'il_gist', sourceId: lessonId }, right: !!attempt.gist_right });
 	for (const r of rows) {

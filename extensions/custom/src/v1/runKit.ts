@@ -31,6 +31,7 @@ import { loadChallenges, type ChallengeRow } from '../lib/gems/challenges';
 import { bankWrong } from '../lib/bank';
 import { STAR_MODES, STAR_PHASES, starStakes, starsUsed } from '../lib/gems/stars';
 import { clipOut, readClips, wrongOf } from './lessonRoutes';
+import { applyBankChannelVersion, matchingBankRevision, type BankChannelVersion } from '../lib/bankQuestionRevision';
 
 export const ANON_ID_RE = /^[A-Za-z0-9-]{16,64}$/;
 export const badKey = (key: string) => !key || key.length > 64;
@@ -45,13 +46,17 @@ export function learnerOf(req: any) {
 }
 
 /** A lesson's clips as drawing sees them, and the payload the page plays */
-export async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, answerMode?: 'per_clip' | 'one_answer', fallbackWrong: (target: string) => string[] = mixUps) {
-	const rows = await readClips(database, [lesson.id]);
+export async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, answerMode?: 'per_clip' | 'one_answer', fallbackWrong: (target: string) => string[] = mixUps, bankVersion?: BankChannelVersion) {
 	// A challenge round is not on the path (not in the graph): its group's answer mode is passed in
-	const group = answerMode ? { answer_mode: answerMode } : g.groupOf(lesson);
+	const rows = await readClips(database, [lesson.id]);
+	return poolFromRows(rows.map((row: any) => row.id === bankVersion?.clip_id ? applyBankChannelVersion(row, bankVersion) : row),
+		lesson, answerMode ?? g.groupOf(lesson).answer_mode, fallbackWrong);
+}
+
+function poolFromRows(rows: any[], lesson: LessonRow, answerMode: 'per_clip' | 'one_answer', fallbackWrong: (target: string) => string[]) {
 	const byId = new Map<string, { row: any; clip: PoolClip }>();
 	rows.forEach((r: any) => {
-		const answer = answerOf(r, lesson.text, group.answer_mode);
+		const answer = answerOf(r, lesson.text, answerMode);
 		const focus = String(r.focus_text || '').trim() || null;
 		// The clip's own wrong answers, else ones made from the words heard one for another
 		const own = wrongOf(r);
@@ -71,7 +76,7 @@ export async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, a
 		const hit = byId.get(item.clip_id);
 		if (!hit) return null;
 		const { row, clip } = hit;
-		const base = clipOut(row, lesson.text, group.answer_mode, true);
+		const base = clipOut(row, lesson.text, answerMode, true);
 		// A step the team wrote brings its own wrong choices / tiles; else the clip's
 		const wrong = item.wrong?.length ? item.wrong : clip.wrong || [];
 		const choices = item.format === 'choice' ? choicesFor(clip, wrong) : null;
@@ -109,15 +114,43 @@ export async function poolOf(database: any, g: LessonGraph, lesson: LessonRow, a
 }
 export type Pool = Awaited<ReturnType<typeof poolOf>>;
 
+export async function bankPoolOf(db: any, lessonId: string, clipId: string) {
+	const found = await challengeLessonOf(db, lessonId);
+	if (!found) return null;
+	const version = await db('bank_question_channel_heads as h')
+		.join('bank_question_revisions as v', function (this: any) {
+			this.on('h.clip_id', '=', 'v.clip_id').andOn('h.revision', '=', 'v.revision');
+		}).where({ 'h.clip_id': clipId, 'h.channel': 'bank' }).first('h.clip_id', 'h.revision', 'v.content');
+	const pool = await poolOf(db, null as any, found.lesson, found.answerMode, bankWrong, version);
+	const hit = pool.byId.get(clipId);
+	if (!hit) return null;
+	const saved = version ?? (hit.row.questions ? await db('bank_question_revisions').where('clip_id', clipId).orderBy('revision', 'desc').first('revision', 'content') : null);
+	return { pool, hit, answerMode: found.answerMode, revision: matchingBankRevision(hit.row, saved) };
+}
+
+export function bankIssueQuestion(pool: Pool, item: RunItem, lang: string) {
+	const hit = pool.byId.get(item.clip_id);
+	const shown = pool.payload(item, 0);
+	if (!hit || !shown) return null;
+	const questions = shown.questions ?? {};
+	const questionLang = [lang, 'vi-VN', ...Object.keys(questions)].find((key) => questions[key]) ?? lang;
+	const answer = shown.format === 'type' ? hit.clip.answer : targetOf(hit.clip);
+	return {
+		question: questions[questionLang] ?? '', lang: questionLang, answer,
+		options: (shown.clip.choices ?? []).map((text, i) => ({ id: `o${i}`, text })),
+		row: hit.row,
+	};
+}
+
 /**
  * What an answered item shows that the page did not have while it was asked (lib/runs.ts
  * maskForAsk): the full answer and transcript, the subtitle lines, the explanations. Sent with
  * the answer, so reading the run before answering never gives them away.
  */
-export async function revealedClip(database: any, clipId: string, lessonId: string, lessonText: string, answerMode: any) {
-	const row = (await readClips(database, [lessonId])).find((r: any) => r.id === clipId);
+export async function revealedClip(database: any, clipId: string, lessonId: string, lessonText: string, answerMode: any, snapshot?: RunItem['bank_snapshot']) {
+	const row = snapshot?.row ?? (await readClips(database, [lessonId])).find((r: any) => r.id === clipId);
 	if (!row) return null;
-	const c = clipOut(row, lessonText, answerMode, true) as any;
+	const c = clipOut(row, snapshot?.lesson.text ?? lessonText, snapshot?.answer_mode ?? answerMode, true) as any;
 	return { answer: c.answer, transcript: c.transcript, cues: c.cues, lines: c.lines, translations: c.translations, sounds_like: c.sounds_like, media: c.media };
 }
 
@@ -181,6 +214,12 @@ export async function challengeLessonOf(database: any, lessonId: string) {
  */
 export async function pickedPools(database: any, g: LessonGraph, items: RunItem[], fallbackLessonId?: string | null) {
 	const out = new Map<string, Pool>();
+	// A bank run has one clip. Render it from the same projection captured at issue.
+	const snapshot = items.length === 1 ? items[0]?.bank_snapshot : undefined;
+	if (snapshot) {
+		out.set(snapshot.lesson.id, poolFromRows([snapshot.row], snapshot.lesson, snapshot.answer_mode, bankWrong));
+		return out;
+	}
 	for (const id of new Set(items.map((it) => it.lesson_id || fallbackLessonId).filter(Boolean) as string[])) {
 		const found = await challengeLessonOf(database, id);
 		if (found) out.set(id, await poolOf(database, g, found.lesson, found.answerMode, bankWrong));
@@ -314,7 +353,7 @@ export function makeRunKit(context: any) {
 		learner: ReturnType<typeof learnerOf>,
 		mode: Mode,
 		where: { lesson_id?: string | null; skill_id?: string | null },
-		draw: () => RunItem[] | Promise<RunItem[]>,
+		draw: (trx: any) => RunItem[] | Promise<RunItem[]>,
 		opts: { restart?: boolean; valid?: (items: RunItem[]) => boolean; extra?: Record<string, unknown>; match?: Record<string, unknown> } = {},
 	) {
 		return database.transaction(async (trx: any) => {
@@ -326,7 +365,7 @@ export function makeRunKit(context: any) {
 			const stale = active && opts.valid && !opts.valid(active.items || []);
 			if (active && !opts.restart && !stale) return active;
 			if (active) await trx('listening_runs').where('id', active.id).update({ status: 'abandoned', date_updated: trx.fn.now() });
-			const items = await draw();
+			const items = await draw(trx);
 			if (!items.length) return null;
 			const [row] = await trx('listening_runs').insert({
 				user_id: learner.userId, learner_key: learner.key, mode,

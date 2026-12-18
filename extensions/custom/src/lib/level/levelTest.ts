@@ -14,14 +14,16 @@ import { CoinError, earnCoins, spend } from '../gems/coins';
 import { vnDay } from '../days';
 import { freeBeta } from '../growth/growthConfig';
 import { PLAYABLE, planWeek, weekStartOf } from './planner';
-import { LevelError, familyNames, questionsOf } from './levelQuestions';
+import { QUESTION_ISSUES, type IssueDelivery } from '../issueDelivery';
+import { LevelError, familyNames, questionsOf, type Question } from './levelQuestions';
 
 type Db = any;
 
 export const sizeOf = (level: number) => (level <= 2 ? 20 : 25);
 const minutesOf = (level: number) => (level <= 2 ? 10 : level <= 6 ? 15 : 18);
 const listensOf = (level: number) => (level <= 4 ? 2 : 1);
-const TRIALS = 2;
+/** Seconds a paper runs: T for its N scored questions plus ceil(T x K / N) for the K trial ones (not scored, but they take time) */
+export const limitOf = (baseS: number, scored: number, trials: number, on: boolean) => baseS + (on && scored > 0 && trials > 0 ? Math.ceil((baseS * trials) / scored) : 0);
 /** Answers still taken this long after the clock ran out (a slow connection) */
 const GRACE_S = 60;
 
@@ -68,7 +70,7 @@ async function canSit(db: Db, userId: string, level: number) {
 export async function closeExpired(db: Db, userId?: string, onError: (e: unknown) => void = (e) => console.error(`[level] closing a test failed: ${String(e)}`)) {
 	let closed = 0;
 	try {
-		const open = await db('test_attempts').whereNull('submitted_at').modify((q: any) => { if (userId) q.where('user_id', userId); }).select('id', 'user_id', 'level', 'started_at');
+		const open = await db('test_attempts as t').leftJoin('test_attempt_papers as p', 'p.attempt_id', 't.id').whereNull('t.submitted_at').modify((q: any) => { if (userId) q.where('t.user_id', userId); }).select('t.id', 't.user_id', 't.level', 't.started_at', db.raw("p.paper->>'time_s' as time_s"));
 		for (const a of open) {
 			if (!timeUp(a)) continue;
 			try { await submitTest(db, a.user_id, a.id, 'vi-VN', { auto: true }); closed++; }
@@ -175,21 +177,64 @@ async function assemble(db: Db, userId: string, level: number, week?: string): P
 	const out: TestItem[] = items.map((id) => (anchors.has(id) ? { id, anchor: true } : { id }));
 	// anchors are not left in a block at the start
 	for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j]!, out[i]!]; }
-	for (const id of await draw('trial', families, TRIALS)) out.splice(Math.floor(Math.random() * (out.length + 1)), 0, { id, trial: true });
+	for (const id of await draw('trial', families, Math.max(0, Math.min(2, Math.round((await loadLevelRules(db)).trials_max))))) out.splice(Math.floor(Math.random() * (out.length + 1)), 0, { id, trial: true });
 	return out;
 }
 
 const parse = (v: any) => (typeof v === 'string' ? JSON.parse(v) : v);
-const timeUp = (a: any) => Date.now() - new Date(a.started_at).getTime() > (minutesOf(a.level) * 60 + GRACE_S) * 1000;
-const secondsLeft = (a: any) => Math.max(0, minutesOf(a.level) * 60 - Math.floor((Date.now() - new Date(a.started_at).getTime()) / 1000));
+/** The attempt's own limit, fixed when it was issued (paper.time_s); a paper from before it keeps the level's minutes */
+const limitS = (a: any) => (Number(a.time_s) > 0 ? Number(a.time_s) : minutesOf(a.level) * 60);
+const timeUp = (a: any) => Date.now() - new Date(a.started_at).getTime() > (limitS(a) + GRACE_S) * 1000;
+const secondsLeft = (a: any) => Math.max(0, limitS(a) - Math.floor((Date.now() - new Date(a.started_at).getTime()) / 1000));
+
+type PaperQuestion = Pick<Question, 'id' | 'video_id' | 'start' | 'end' | 'burned' | 'prompt' | 'options' | 'answer_id'>;
+type PaperItem = TestItem & { question: PaperQuestion; source: string; sourceId: string; key: string; family: string };
+type Paper = { items: PaperItem[]; families: string[]; pass_total: number; pass_skill: number; time_s?: number };
+
+const paperOf = async (db: Db, id: string): Promise<Paper | null> =>
+	parse((await db('test_attempt_papers').where('attempt_id', id).first('paper'))?.paper) ?? null;
+
+async function issueTest(db: Db, userId: string, windowId: string, kind: 'weekly' | 'extra' | 'skip', level: number, items: TestItem[], lang: string) {
+	const ids = items.map((item) => item.id);
+	const [questions, rows, families, rules] = await Promise.all([
+		questionsOf(db, ids, lang),
+		db('learn_items').whereIn('id', ids).select('id', 'source', 'source_id', 'source_key', 'family'),
+		familiesOfLevel(db, level),
+		loadLevelRules(db),
+	]);
+	const byId = new Map<string, any>(rows.map((row: any) => [row.id, row]));
+	const trials = items.filter((item) => item.trial).length;
+	const paper: Paper = {
+		families, pass_total: rules.pass_total, pass_skill: rules.pass_skill,
+		time_s: limitOf(minutesOf(level) * 60, items.length - trials, trials, rules.trial_time_on === 1),
+		items: items.map((item) => {
+			const question = questions.get(item.id);
+			const row = byId.get(item.id);
+			if (!question || !row || !question.options.some((option) => option.id === question.answer_id)) {
+				throw new LevelError(409, 'NOT_ENOUGH_QUESTIONS');
+			}
+			const { id, video_id, start, end, burned, prompt, options, answer_id } = question;
+			return { ...item, question: { id, video_id, start, end, burned, prompt, options, answer_id },
+				source: row.source, sourceId: row.source_id, key: row.source_key, family: row.family };
+		}),
+	};
+	const [attempt] = await db('test_attempts').insert({
+		user_id: userId, window_id: windowId, kind, level, items: JSON.stringify(items), started_at: db.raw('clock_timestamp()'),
+	}).returning('*');
+	await db('test_attempt_papers').insert({ attempt_id: attempt.id, paper: JSON.stringify(paper) });
+	return attempt;
+}
 
 /** The attempt as the page plays it: no answer, no explanation */
 async function attemptOut(db: Db, a: any, lang: string) {
-	const items: TestItem[] = parse(a.items);
-	const questions = await questionsOf(db, items.map((i) => i.id), lang);
+	const paper = await paperOf(db, a.id);
+	const items: TestItem[] = paper?.items ?? parse(a.items);
+	const questions = paper ? paper.items.map((item) => item.question)
+		: [...(await questionsOf(db, items.map((item) => item.id), lang)).values()];
+	const byId = new Map(questions.map((question) => [question.id, question]));
 	return {
-		attempt_id: a.id, level: a.level, seconds_left: secondsLeft(a),
-		questions: items.map((i) => questions.get(i.id)).filter(Boolean).map((q) => ({
+		attempt_id: a.id, level: a.level, seconds_left: secondsLeft({ ...a, time_s: paper?.time_s }),
+		questions: items.map((i) => byId.get(i.id)).filter(Boolean).map((q) => ({
 			id: q!.id, video_id: q!.video_id, start: q!.start, end: q!.end, burned: q!.burned, prompt: q!.prompt, options: q!.options, listens_max: listensOf(a.level),
 		})),
 		answers: Object.fromEntries(Object.entries(parse(a.answers) as Record<string, { option: string }>).map(([k, v]) => [k, v.option])),
@@ -208,8 +253,7 @@ export async function startTest(db: Db, userId: string, lang: string) {
 		if (s.running) return s.running;
 		if (!s.open) throw new LevelError(409, 'NOT_OPEN');
 		const window = await windowOf(trx, s.weekStart);
-		const [row] = await trx('test_attempts').insert({ user_id: userId, window_id: window.id, kind: 'weekly', level: profile.level, items: JSON.stringify(await assemble(trx, userId, profile.level, s.weekStart)), started_at: trx.fn.now() }).returning('*');
-		return row;
+		return issueTest(trx, userId, window.id, 'weekly', profile.level, await assemble(trx, userId, profile.level, s.weekStart), lang);
 	});
 	return attemptOut(db, a, lang);
 }
@@ -233,8 +277,7 @@ export async function buyTest(db: Db, userId: string, lang: string) {
 			try { await spend(trx, userId, rules.retake_price, 'retest', `level:buy:${weekStart}`, null, today); }
 			catch (e) { if (e instanceof CoinError) throw new LevelError(409, e.code); throw e; }
 		}
-		const [row] = await trx('test_attempts').insert({ user_id: userId, window_id: window.id, kind: 'extra', level: profile.level, items: JSON.stringify(items), started_at: trx.fn.now() }).returning('*');
-		return row;
+		return issueTest(trx, userId, window.id, 'extra', profile.level, items, lang);
 	});
 	return attemptOut(db, a, lang);
 }
@@ -305,8 +348,7 @@ export async function skipTest(db: Db, userId: string, lang: string) {
 		if (running) return running;
 		if ((await placementOffer(trx, userId, profile.level))?.kind !== 'easy') throw new LevelError(409, 'NOT_OFFERED');
 		const window = await windowOf(trx, weekStartOf());
-		const [row] = await trx('test_attempts').insert({ user_id: userId, window_id: window.id, kind: 'skip', level: profile.level, items: JSON.stringify(await assemble(trx, userId, profile.level)), started_at: trx.fn.now() }).returning('*');
-		return row;
+		return issueTest(trx, userId, window.id, 'skip', profile.level, await assemble(trx, userId, profile.level), lang);
 	});
 	return attemptOut(db, a, lang);
 }
@@ -356,14 +398,47 @@ export async function saveTestAnswer(db: Db, userId: string, id: string, body: {
 	return db.transaction(async (trx: Db) => {
 		const a = await ownAttempt(trx, userId, id);
 		if (a.submitted_at) throw new LevelError(409, 'SUBMITTED');
-		if (timeUp(a)) throw new LevelError(409, 'TIME_UP');
+		const limited = { ...a, time_s: (await paperOf(trx, a.id))?.time_s };
+		if (timeUp(limited)) throw new LevelError(409, 'TIME_UP');
 		if (!(parse(a.items) as TestItem[]).some((i) => i.id === itemId)) throw new LevelError(404, 'NOT_IN_TEST');
 		const answers = parse(a.answers);
 		if (!answers[itemId]) {
 			answers[itemId] = { option: String(body.option_id || '').slice(0, 20), listens: Math.max(0, Math.min(5, Math.round(Number(body.listens) || 0))) };
 			await trx('test_attempts').where('id', id).update({ answers: JSON.stringify(answers) });
 		}
-		return { seconds_left: secondsLeft(a) };
+		return { seconds_left: secondsLeft(limited) };
+	});
+}
+
+/**
+ * "Report a problem" on a test question: POST /level/test/:id/report { question_id, issue, comment? }. What the learner
+ * was given comes from the attempt's own paper (never the client); the answer stays on the server. A report moves no
+ * score, ability or review date, and it is allowed while the test runs.
+ */
+export async function reportTestQuestion(db: Db, userId: string, id: string, body: { question_id?: unknown; issue?: unknown; comment?: unknown }) {
+	const itemId = String(body.question_id || '');
+	const issue = String(body.issue || '');
+	if (!QUESTION_ISSUES.includes(issue)) throw new LevelError(422, 'INVALID_ISSUE');
+	const a = await ownAttempt(db, userId, id);
+	if (!(parse(a.items) as TestItem[]).some((i) => i.id === itemId)) throw new LevelError(404, 'NOT_IN_TEST');
+	const paper = await paperOf(db, id);
+	const paperItem = paper?.items.find((i) => i.id === itemId);
+	const q: PaperQuestion | undefined = paperItem?.question ?? (await questionsOf(db, [itemId], 'vi-VN')).get(itemId);
+	if (!q) throw new LevelError(404, 'NOT_IN_TEST');
+	const row = paperItem ? { source: paperItem.source, source_id: paperItem.sourceId } : await db('learn_items').where('id', itemId).first('source', 'source_id');
+	const submitted = (parse(a.answers) as Record<string, { option: string }>)[itemId]?.option ?? null;
+	const delivery: IssueDelivery = {
+		channel: 'test', attempt_id: id, pinned: !!paperItem, lang: a.lang ?? 'vi-VN', version_hash: null, bank_revision: null,
+		source: row ? { type: row.source, id: row.source_id } : null,
+		options: q.options, answer_id: q.answer_id, submitted_option_id: submitted, lines: [],
+	};
+	const answer = q.options.find((o) => o.id === q.answer_id)?.text ?? '';
+	await db('level_issues').insert({
+		item_id: itemId, user_id: userId, issue, comment: String(body.comment || '').trim().slice(0, 2000) || null,
+		source: row?.source ?? null, question: String(q.prompt || '').slice(0, 1000), answer: answer.slice(0, 500),
+		video_id: String(q.video_id || ''), start_ms: Math.round(Number(q.start) || 0),
+		end_ms: q.video_id && Number(q.end) > Number(q.start) ? Math.round(Number(q.end)) : null,
+		delivery: JSON.stringify(delivery),
 	});
 }
 
@@ -382,35 +457,41 @@ export async function submitTest(db: Db, userId: string, id: string, lang: strin
 		const a = await ownAttempt(trx, userId, id);
 		if (a.submitted_at) return false;
 		const rules = await loadLevelRules(trx);
-		const items: TestItem[] = parse(a.items);
+		const paper = await paperOf(trx, a.id);
+		const items: TestItem[] = paper?.items ?? parse(a.items);
 		const answers: Record<string, { option: string }> = parse(a.answers);
-		const questions = await questionsOf(trx, items.map((i) => i.id), 'vi-VN');
-		const rows = await trx('learn_items').whereIn('id', items.map((i) => i.id)).select('id', 'source', 'source_id', 'source_key', 'family');
-		const by = new Map<string, any>(rows.map((r: any) => [r.id, r]));
+		const pinned = new Map(paper?.items.map((item) => [item.id, item]));
+		const questions = paper ? null : await questionsOf(trx, items.map((i) => i.id), 'vi-VN');
+		const rows = paper ? [] : await trx('learn_items').whereIn('id', items.map((i) => i.id)).select('id', 'source', 'source_id', 'source_key', 'family');
+		const by = new Map<string, any>(rows.map((row: any) => [row.id, row]));
 		const tally = new Map<string, { right: number; total: number }>();
 		let right = 0;
 		let total = 0;
 		const record = [];
 		let onScreen = true;
 		for (const item of items) {
-			const q = questions.get(item.id);
+			const issued = pinned.get(item.id);
+			const q = issued?.question ?? questions?.get(item.id);
 			const row = by.get(item.id);
-			if (!q || !row) continue; // gone since the test was drawn: not counted either way
+			if (!q || (!issued && !row)) continue; // legacy attempt with a removed item
 			const ok = answers[item.id]?.option === q.answer_id;
-			const place = { source: row.source, sourceId: row.source_id, key: row.source_key };
-			if (answers[item.id]) record.push({ item: place, right: ok });
+			const place = issued ? { source: issued.source, sourceId: issued.sourceId, key: issued.key }
+				: { source: row.source, sourceId: row.source_id, key: row.source_key };
+			// Trial answers only record exposure, so they cannot affect ability or schedule a review.
+			if (answers[item.id]) record.push({ item: place, right: ok, assisted: !!item.trial });
 			else if (onScreen) { record.push({ item: place, right: false, assisted: true }); onScreen = false; }
 			if (item.trial) continue;
-			const t = tally.get(row.family) ?? { right: 0, total: 0 };
+			const family = issued?.family ?? row.family;
+			const t = tally.get(family) ?? { right: 0, total: 0 };
 			t.total++;
 			total++;
 			if (ok) { t.right++; right++; }
-			tally.set(row.family, t);
+			tally.set(family, t);
 		}
-		const own = await familiesOfLevel(trx, a.level);
+		const own = paper?.families ?? await familiesOfLevel(trx, a.level);
 		const skills = own.filter((f) => tally.has(f)).map((family) => ({ family, pct: Math.round((tally.get(family)!.right / tally.get(family)!.total) * 100) }));
 		const pct = total ? Math.round((right / total) * 100) : 0;
-		const passed = pct >= rules.pass_total && skills.length > 0 && skills.every((s) => s.pct >= rules.pass_skill);
+		const passed = pct >= (paper?.pass_total ?? rules.pass_total) && skills.length > 0 && skills.every((s) => s.pct >= (paper?.pass_skill ?? rules.pass_skill));
 
 		await recordAnswers(trx, userId, record, { test: true });
 		const profile = await trx('learner_profile').where('user_id', userId).forUpdate().first('level');
@@ -442,8 +523,9 @@ export async function testResult(db: Db, userId: string, id: string, lang: strin
 	const r: Stored = parse(a.result);
 	const rules = await loadLevelRules(db);
 	const name = await familyNames(db, lang);
+	const paper = await paperOf(db, a.id);
 	return {
-		passed: r.passed, level: r.level, new_level: r.new_level, pct: r.pct, need_pct: rules.pass_total, skill_min: rules.pass_skill,
+		passed: r.passed, level: r.level, new_level: r.new_level, pct: r.pct, need_pct: paper?.pass_total ?? rules.pass_total, skill_min: paper?.pass_skill ?? rules.pass_skill,
 		rank_top_pct: a.rank_percent ?? null, gems: r.gems,
 		skills: r.skills.map((s) => ({ name: name(s.family), pct: s.pct })),
 		fixed: [],

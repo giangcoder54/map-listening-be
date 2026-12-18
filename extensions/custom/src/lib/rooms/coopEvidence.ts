@@ -32,6 +32,6 @@ export async function recordRoom(db: Db, room: { id: string; questions: any }) {
 		}
 	}
 	let counted = 0;
-	for (const [userId, answers] of byUser) counted += (await recordAnswers(db, userId, answers)).counted;
+	for (const [userId, answers] of byUser) counted += (await recordAnswers(db, userId, answers, { practice: true })).counted;
 	return counted;
 }

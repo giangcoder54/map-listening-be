@@ -16,13 +16,22 @@
  *   DELETE /admin/test-questions/:id           delete one nobody has met (409 otherwise: reject it instead)
  *
  *   GET    /admin/level-issues                 problems learners reported in daily sessions ?status=new|done
- *   PUT    /admin/level-issues/:id             { status: new | done }
+ *   GET    /admin/level-issues/:id             preview range, answer lines and link to the source editor
+ *   PUT    /admin/level-issues/:id             { status, resolution? } or { hidden } (report stays open)
  */
 import { randomUUID } from 'crypto';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { sizeOf, stockOf } from '../lib/level/levelTest';
 import { optionWarnings } from '../lib/optionCheck';
+import { answerLines, proofLines, type Proof } from '../lib/answerLines';
+import { questionsOf } from '../lib/level/levelQuestions';
+import { reviewItem } from '../lib/level/itemReview';
+import { adjustmentPlan, applyAdjustment, decidePass } from '../lib/level/adjust';
+import { isDeepStrictEqual } from 'node:util';
+import type { IssueDelivery } from '../lib/issueDelivery';
+import type { BankRevisionRef } from '../lib/bankQuestionRevision';
+import { bankIssueQuestion, bankPoolOf } from './runKit';
 
 const STATUS = ['draft', 'trial', 'test', 'practice', 'retired'];
 const BASE = 'vi-VN';
@@ -35,6 +44,37 @@ const formatOf = (family: string, q: { prompt: string; options: string }) =>
 	family.startsWith('M') ? 'F4' : q.prompt.includes('___') && JSON.parse(q.options).length === 2 ? 'F8' : 'F2';
 const list = (v: any): any[] => (Array.isArray(v) ? v : typeof v === 'string' ? JSON.parse(v) : []);
 
+async function issueSource(db: any, issue: { item_id: string; source: string | null }, item?: { source: string; source_id: string }) {
+	if (!item) {
+		if (issue.source !== 'word') return null;
+		const o = await db('lex_occurrences').where('id', issue.item_id).first('entry_id');
+		return o ? { path: '/admin/library', query: { tab: 'words', word: o.entry_id, occurrence: issue.item_id } } : null;
+	}
+	const id = item.source_id;
+	switch (item.source) {
+		case 'test_question': return { path: '/admin/library', query: { tab: 'weekly', question: id } };
+		case 'el_question': {
+			const q = await db('el_questions').where({ id }).first('lesson_id');
+			return q ? { path: '/admin/library', query: { tab: 'extensive', el: q.lesson_id, question: id } } : null;
+		}
+		case 'il_gist': return { path: '/admin/library', query: { tab: 'intensive', il: id, gist: '1' } };
+		case 'il_trap': {
+			const s = await db('il_sentences').where({ id }).first('lesson_id');
+			return s ? { path: '/admin/library', query: { tab: 'intensive', il: s.lesson_id, sentence: id } } : null;
+		}
+		case 'clip': {
+			const clip = await db('listening_clips as c').join('listening_lessons as l', 'l.id', 'c.lesson_id')
+				.leftJoin('practice_videos as p', 'p.source_video_id', 'c.source_video_id')
+				.where('c.id', id).first('c.lesson_id', 'l.kind', 'p.id as practice_id');
+			if (!clip) return null;
+			return clip.kind === 'bank' && clip.practice_id
+				? { path: '/admin/practice', query: { bankVideo: clip.practice_id, clip: id } }
+				: { path: `/admin/lessons/${clip.lesson_id}`, query: { clip: id } };
+		}
+		default: return null;
+	}
+}
+
 export function registerAdminTestRoutes(router: any, context: any) {
 	const { database, logger } = context;
 	const staff = (h: (req: any, res: any) => Promise<any>) => async (req: any, res: any) => {
@@ -45,19 +85,157 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		}
 	};
 	const bad = (res: any, message: string) => res.status(400).json({ success: false, message });
+	const missing = (res: any) => res.status(404).json({ success: false, message: 'Không có câu này' });
 
 	router.get('/admin/level-issues', staff(async (req, res) => {
 		const status = req.query?.status === 'done' ? 'done' : 'new';
 		const items = await database('level_issues as i').leftJoin('directus_users as u', 'u.id', 'i.user_id')
-			.select('i.*', 'u.email').where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
+			.leftJoin('learn_items as question', 'question.id', 'i.item_id')
+			.select('i.id', 'i.item_id', 'i.issue', 'i.comment', 'i.typed', 'i.status', 'i.source', 'i.question',
+				'i.answer', 'i.video_id', 'i.start_ms', 'i.resolution', 'i.date_created', 'u.email',
+				database.raw("CASE WHEN i.delivery->>'channel' IN ('bank', 'sense', 'review') THEN false ELSE question.hidden_at IS NOT NULL END AS hidden"),
+				database.raw("coalesce(i.delivery->>'channel', 'daily') AS channel"))
+			.where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
 		return res.json({ success: true, data: { items } });
 	}));
-	router.put('/admin/level-issues/:id', staff(async (req, res) => {
-		if (!UUID_RE.test(String(req.params.id))) return res.status(404).json({ success: false, message: 'Not found' });
-		await database('level_issues').where({ id: req.params.id }).update({ status: req.body?.status === 'done' ? 'done' : 'new' });
+	/** One list over the three report boxes (level_issues by the screen reported from, il_issues, el_issues), newest first, with how many
+	 *  of each wait. Read only: handling a report stays in its own detail screen. ?status=new|done &box=all|daily|bank|sense|review|test|intensive|extensive */
+	router.get('/admin/reports', staff(async (req, res) => {
+		const status = req.query?.status === 'done' ? 'done' : 'new';
+		const box = String(req.query?.box || 'all');
+		const channel = "coalesce(i.delivery->>'channel', 'daily')";
+		const [counts, level, il, el] = await Promise.all([
+			database.raw(`SELECT c AS box, sum(n)::int AS n FROM (
+					SELECT coalesce(delivery->>'channel', 'daily') AS c, count(*) AS n FROM level_issues WHERE status = ? GROUP BY 1
+					UNION ALL SELECT 'intensive', count(*) FROM il_issues WHERE status = ?
+					UNION ALL SELECT 'extensive', count(*) FROM el_issues WHERE status = ?) x GROUP BY c`, [status, status, status]),
+			['intensive', 'extensive'].includes(box) ? [] : database('level_issues as i').leftJoin('directus_users as u', 'u.id', 'i.user_id')
+				.where('i.status', status).modify((q: any) => { if (box !== 'all') q.whereRaw(`${channel} = ?`, [box]); })
+				.select('i.id', 'i.issue', 'i.comment', 'i.source', 'i.question as what', 'i.date_created', 'u.email', database.raw(`${channel} AS channel`))
+				.orderBy('i.date_created', 'desc').limit(200),
+			box === 'all' || box === 'intensive' ? database('il_issues as i').join('il_lessons as l', 'l.id', 'i.lesson_id').leftJoin('directus_users as u', 'u.id', 'i.user_id')
+				.where('i.status', status).select('i.id', 'i.issue', 'i.comment', 'i.sentence_n', 'l.title as lesson', 'i.date_created', 'u.email').orderBy('i.date_created', 'desc').limit(200) : [],
+			box === 'all' || box === 'extensive' ? database('el_issues as i').join('el_lessons as l', 'l.id', 'i.lesson_id').leftJoin('directus_users as u', 'u.id', 'i.user_id')
+				.where('i.status', status).select('i.id', 'i.issue', 'i.comment', 'i.delivery', 'l.title as lesson', 'i.date_created', 'u.email').orderBy('i.date_created', 'desc').limit(200) : [],
+		]);
+		const items = [
+			...level.map((r: any) => ({ key: `question:${r.id}`, id: r.id, box: 'question', channel: r.channel, issue: r.issue, comment: r.comment, source: r.source, what: r.what, email: r.email, date_created: r.date_created })),
+			...il.map((r: any) => ({ key: `intensive:${r.id}`, id: r.id, box: 'intensive', channel: 'intensive', issue: r.issue, comment: r.comment, lesson: r.lesson, sentence_n: r.sentence_n, email: r.email, date_created: r.date_created })),
+			...el.map((r: any) => ({ key: `extensive:${r.id}`, id: r.id, box: 'extensive', channel: 'extensive', issue: r.issue, comment: r.comment, lesson: r.lesson, what: r.delivery?.question?.prompt ?? null, email: r.email, date_created: r.date_created })),
+		].sort((x, y) => +new Date(y.date_created) - +new Date(x.date_created)).slice(0, 200);
+		return res.json({ success: true, data: { items, counts: Object.fromEntries(counts.rows.map((r: any) => [r.box, Number(r.n)])) } });
+	}));
+
+	router.get('/admin/level-issues/:id', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		const issue = await database('level_issues').where({ id }).first();
+		if (!issue) return missing(res);
+		const delivery: IssueDelivery | null = issue.delivery ?? null;
+		const fromBank = delivery?.channel === 'bank' || delivery?.channel === 'sense' || delivery?.channel === 'review';
+		const item = fromBank ? null : await database('learn_items').where('id', issue.item_id).first('source', 'source_id', 'state', 'active', 'hidden_at');
+		const bankRevisions = new Map<string, BankRevisionRef>();
+		const sameSource = !delivery?.source || (delivery.source.type === item?.source && delivery.source.id === item?.source_id);
+		const q = !fromBank && sameSource ? (await questionsOf(database, [issue.item_id], delivery?.lang ?? BASE, bankRevisions)).get(issue.item_id) : null;
+		const video = issue.video_id ? await database('source_videos').where('youtube_video_id', issue.video_id).first('title') : null;
+		const current = q?.video_id && q.video_id === issue.video_id ? q : null;
+		const reportedEnd = issue.end_ms > issue.start_ms ? Number(issue.end_ms) : null;
+		const currentEnd = current && Math.round(current.start) === issue.start_ms && current.end > issue.start_ms ? Number(current.end) : null;
+		const end = reportedEnd ?? currentEnd ?? (issue.video_id ? Number(issue.start_ms) + 12_000 : null);
+		let lines: Proof[] = delivery?.lines ?? [];
+		if (!delivery && current) {
+			const said = await answerLines(database, [current], BASE);
+			lines = (await proofLines(database, [current], said, BASE)).get(current.id) ?? said.get(current.id)?.lines ?? [];
+			lines = lines.filter((l) => l.end > issue.start_ms && l.start < (end ?? 0));
+		}
+		const link = await issueSource(database, issue, delivery?.source ? { source: delivery.source.type, source_id: delivery.source.id } : item);
+		let currentQuestion = q && delivery ? {
+			question: q.word || q.prompt || (q.typed ? `${q.typed.before}___${q.typed.after}` : ''),
+			answer: q.typed?.answer ?? q.options.find((o) => o.id === q.answer_id)?.text ?? '',
+			options: q.options,
+			bank_revision: bankRevisions.get(issue.item_id) ?? null,
+		} : null;
+		if (fromBank && delivery?.pinned && delivery.source && delivery.format) {
+			const clipId = delivery.source.id;
+			const clip = await database('listening_clips').where('id', clipId).first('lesson_id');
+			const found = clip?.lesson_id ? await bankPoolOf(database, clip.lesson_id, clipId) : null;
+			const currentBank = found ? bankIssueQuestion(found.pool, { clip_id: clipId, phase: 'practice', format: delivery.format }, delivery.lang) : null;
+			if (currentBank) currentQuestion = {
+				question: currentBank.question, answer: currentBank.answer, options: currentBank.options,
+				bank_revision: found?.revision == null ? null : { clip_id: clipId, revision: found.revision },
+			};
+		}
+		const changed = currentQuestion && (!isDeepStrictEqual(currentQuestion.bank_revision, delivery?.bank_revision)
+			|| !isDeepStrictEqual(currentQuestion.options, delivery?.options)
+			|| currentQuestion.question !== issue.question || currentQuestion.answer !== issue.answer);
+		return res.json({ success: true, data: {
+			title: video?.title ?? null, link, end_ms: end, range: reportedEnd ? 'reported' : currentEnd ? 'current' : 'approximate',
+			lines, line_id: lines.length === 1 ? lines[0]?.line_id ?? null : null,
+			delivery: delivery && delivery.pinned !== false ? {
+				lang: delivery.lang, version_hash: delivery.version_hash, bank_revision: delivery.bank_revision,
+				options: delivery.options, answer_id: delivery.answer_id, submitted_option_id: delivery.submitted_option_id,
+			} : null,
+			current_question: changed ? currentQuestion : null,
+			hideable: !!item?.active && (item.state === 'practice' || item.state === 'test' || !!item.hidden_at),
+			hidden: !!item?.hidden_at,
+		} });
+	}));
+	/** R8: what confirming this report would change, written down nowhere. ?until=ISO (default now: the moment the question was put right) */
+	router.get('/admin/level-issues/:id/adjust', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		const until = req.query?.until ? new Date(String(req.query.until)) : new Date();
+		if (Number.isNaN(+until)) return bad(res, 'Ngày không hợp lệ');
+		const plan = await adjustmentPlan(database, id, until);
+		const log = await database('result_adjustments as r').leftJoin('directus_users as u', 'u.id', 'r.user_id').where('r.issue_id', id)
+			.orderBy('r.date_created', 'desc').limit(200).select('r.id', 'r.scope', 'r.ref', 'r.before', 'r.after', 'r.status', 'r.note', 'r.date_created', 'u.email');
+		const emails = new Map((await database('directus_users').whereIn('id', [...new Set([...plan.tests.map((t) => t.user_id), ...plan.skills.map((x) => x.user_id), ...plan.mistakes.map((m) => m.user_id)])]).select('id', 'email')).map((u: any) => [u.id, u.email]));
+		return res.json({ success: true, data: {
+			reason: plan.reason, done: plan.done,
+			tests: plan.tests.map((t) => ({ email: emails.get(t.user_id) ?? null, before: t.before.pct, after: t.after.pct, flips: t.flips })),
+			skills: plan.skills.length, mistakes: plan.mistakes.length,
+			flips: plan.tests.filter((t) => t.flips).length,
+			log,
+		} });
+	}));
+	/** R8: apply. Changes scores, ability and the review list as the plan showed, each row written to result_adjustments */
+	router.post('/admin/level-issues/:id/adjust', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		const note = String(req.body?.note ?? '').trim().slice(0, 500) || null;
+		const counts = await applyAdjustment(database, id, req.accountability?.user ?? null, note);
+		return res.json({ success: true, data: counts });
+	}));
+	/** A test that would now pass: staff approve (it counts as passed, level and gems follow) or reject (it stays) */
+	router.put('/admin/adjustments/:id', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		try { await decidePass(database, id, req.body?.approve === true, req.accountability?.user ?? null); }
+		catch (e: any) { if (String(e?.message) === 'NOT_PENDING') return bad(res, 'Điều chỉnh này không còn chờ duyệt'); throw e; }
 		return res.json({ success: true });
 	}));
-	const missing = (res: any) => res.status(404).json({ success: false, message: 'Không có câu này' });
+
+	router.put('/admin/level-issues/:id', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		const { hidden, status, resolution } = req.body ?? {};
+		if (typeof hidden === 'boolean') {
+			const result = await database.transaction(async (trx: any) => {
+				const issue = await trx('level_issues').where({ id }).forUpdate().first('item_id', 'status', 'delivery');
+				if (!issue || issue.delivery?.channel === 'bank' || issue.delivery?.channel === 'sense' || issue.delivery?.channel === 'review') return false;
+				const item = await trx('learn_items').where('id', issue.item_id).forUpdate().first('active', 'state', 'hidden_at');
+				if (!item?.active || (hidden && issue.status !== 'new') || (!item.hidden_at && !['practice', 'test'].includes(item.state))) return false;
+				await reviewItem(trx, issue.item_id, { hidden });
+				return true;
+			});
+			return result ? res.json({ success: true }) : bad(res, 'Không đổi được trạng thái ẩn của câu này');
+		}
+		if (status !== 'done' && status !== 'new') return bad(res, 'Trạng thái không hợp lệ');
+		const note = String(resolution ?? '').trim().slice(0, 1000);
+		if (status === 'done' && !note) return bad(res, 'Ghi kết quả xử lý trước khi đóng báo lỗi');
+		const updated = await database('level_issues').where({ id }).update({ status, ...(status === 'done' ? { resolution: note } : {}) });
+		return updated ? res.json({ success: true }) : missing(res);
+	}));
 
 	const joined = () => database('test_questions as q')
 		.join('learn_items as i', function (this: any) { this.on('i.source_id', 'q.id').andOnVal('i.source', 'test_question'); })
@@ -217,6 +395,45 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		if (pool === 'practice' ? !['practice', 'retired'].includes(status) : status === 'practice') return bad(res, 'Câu luyện và câu test không đổi qua lại được');
 		const n = await database('learn_items').where({ source: 'test_question', source_id: id }).update({ state: status, active: true, date_updated: database.fn.now() });
 		return n ? res.json({ success: true }) : missing(res);
+	}));
+
+	/** How a question fared as a trial one (or at all): who met it, who answered, what they picked. Each learner counts once,
+	 *  by their first go (a later go is a repeat, not a fresh answer). From the delivered papers, so an edit does not rewrite it. */
+	router.get('/admin/test-questions/:id/trial', staff(async (req: any, res: any) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return missing(res);
+		const item = await database('learn_items').where({ source: 'test_question', source_id: id }).first('id', 'state');
+		if (!item) return missing(res);
+		const rows = (await database.raw(`SELECT DISTINCT ON (a.user_id) a.user_id, a.answers, a.items, p.paper
+			FROM test_attempts a LEFT JOIN test_attempt_papers p ON p.attempt_id = a.id
+			WHERE a.items @> jsonb_build_array(jsonb_build_object('id', :i::text)) AND a.user_id IS NOT NULL
+			ORDER BY a.user_id, a.date_created`, { i: item.id })).rows;
+		const picks = new Map<string, number>();
+		const texts = new Map<string, string>();
+		let answered = 0;
+		let right = 0;
+		let asTrial = 0;
+		let correct: string | null = null;
+		for (const r of rows) {
+			const paper = typeof r.paper === 'string' ? JSON.parse(r.paper) : r.paper;
+			const entry = (paper?.items ?? (typeof r.items === 'string' ? JSON.parse(r.items) : r.items)).find((x: any) => x.id === item.id);
+			if (entry?.trial) asTrial++;
+			for (const o of entry?.question?.options ?? []) texts.set(o.id, o.text);
+			if (entry?.question?.answer_id) correct = entry.question.answer_id;
+			const answers = typeof r.answers === 'string' ? JSON.parse(r.answers) : r.answers;
+			const pick = answers?.[item.id]?.option;
+			if (!pick) continue;
+			answered++;
+			picks.set(pick, (picks.get(pick) ?? 0) + 1);
+			if (correct && pick === entry?.question?.answer_id) right++;
+		}
+		const reports = Number((await database('level_issues').where({ item_id: item.id }).whereRaw("delivery->>'channel' = 'test'").count('* as n').first())?.n) || 0;
+		return res.json({ success: true, data: {
+			state: item.state, met: rows.length, as_trial: asTrial, answered, skipped: rows.length - answered,
+			right_pct: answered ? Math.round((100 * right) / answered) : null, reports,
+			options: [...picks.entries()].map(([option, n]) => ({ id: option, text: texts.get(option) ?? null, n, correct: option === correct })).sort((x, y) => y.n - x.n),
+			enough: answered >= 30,
+		} });
 	}));
 
 	router.put('/admin/test-questions/:id/cover', staff(async (req: any, res: any) => {

@@ -1,0 +1,44 @@
+name: guidelingo-transcript-qa
+services:
+  db:
+    image: postgres:16.2-alpine3.19
+    environment:
+      POSTGRES_DB: transcript_qa
+      POSTGRES_USER: transcript_qa
+      POSTGRES_PASSWORD: transcript-qa-local-only
+    healthcheck:
+      test: [CMD, pg_isready, -U, transcript_qa, -d, transcript_qa]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ./fixture.sql:/docker-entrypoint-initdb.d/01-transcript.sql:ro
+  redis:
+    image: redis:8.2-alpine
+  api:
+    image: directus/directus:11.10.0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - '127.0.0.1:18055:8055'
+    environment:
+      SECRET: guidelingo-transcript-qa-local-only
+      DB_CLIENT: pg
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_DATABASE: transcript_qa
+      DB_USER: transcript_qa
+      DB_PASSWORD: transcript-qa-local-only
+      REDIS: redis://redis:6379
+      TELEMETRY: 'false'
+      EMAIL_TRANSPORT: sendmail
+    volumes:
+      - uploads:/directus/uploads
+volumes:
+  db:
+  uploads:
+

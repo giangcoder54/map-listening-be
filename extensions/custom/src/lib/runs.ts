@@ -19,7 +19,7 @@
  * Pure functions here; the routes (v1/runRoutes.ts) read and write the rows.
  */
 import { normalizeAnswer } from '../v1/engagementRoutes';
-import { MIXED, acceptOf, reviewOfValue } from './lessons';
+import { MIXED, acceptOf, reviewOfValue, type LessonRow } from './lessons';
 import { mistakesOf, type Mistake } from './mistakes';
 
 export const RUN = { pre: 2, voice: 2, practice: 4, challenge: 1, maxListens: 3 };
@@ -50,7 +50,13 @@ export type ItemResult = { correct: boolean; answer: string; listens: number; sl
  * wrong: the wrong choices or extra tiles of a step the team wrote (else the clip's own)
  */
 /** tries: wrong answers given so far at a typed item, before its last one (result) */
-export type RunItem = { clip_id: string; phase: Phase; format: Format; lesson_id?: string; wrong?: string[]; tries?: number; result?: ItemResult | null };
+export type BankRunSnapshot = {
+	row: Record<string, any>;
+	lesson: LessonRow;
+	answer_mode: 'per_clip' | 'one_answer';
+	revision: number | null;
+};
+export type RunItem = { clip_id: string; phase: Phase; format: Format; lesson_id?: string; wrong?: string[]; tries?: number; result?: ItemResult | null; bank_snapshot?: BankRunSnapshot };
 
 /**
  * A step of the practice the team wrote (listening_lessons.practice). prompt: the question the

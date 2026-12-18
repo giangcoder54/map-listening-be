@@ -56,7 +56,7 @@ export { PLAYABLE } from './playable';
 import { PLAYABLE } from './playable';
 
 const stockOf = (db: Db, level: number, column: 'family' | 'format') =>
-	db('learn_items as i').where({ 'i.active': true, 'i.state': 'practice' }).whereBetween('i.level', [level - 1, level + 1]).whereRaw(PLAYABLE).distinct(`i.${column}`);
+	db('daily_learn_items as i').where({ 'i.active': true, 'i.state': 'practice' }).whereBetween('i.level', [level - 1, level + 1]).whereRaw(PLAYABLE).distinct(`i.${column}`);
 
 /** Items a stage holds, by the minutes a day */
 export const SIZES: Record<number, { words: number; focus: number; mix: number; main: number }> = {
@@ -172,7 +172,7 @@ async function candidates(db: Db, userId: string, o: PickOpts, rules: LevelRules
 	const res = await db.raw(`
 		SELECT i.id, i.family, p.source_video_id AS video, p.start_ms AS start, p.end_ms AS "end", p.wpm, i.source = 'il_trap' AS typed,
 			i.b, i.level, i.uses, EXISTS (SELECT 1 FROM user_topic_prefs t WHERE t.user_id = ? AND t.topic = p.topic) AS favourite
-		FROM learn_items i JOIN learn_passages p ON p.id = i.passage_id
+		FROM daily_learn_items i JOIN learn_passages p ON p.id = i.passage_id
 		WHERE i.active AND i.state = 'practice' AND p.pool = 'practice'
 			AND i.family = ANY(?) AND i.level BETWEEN ? AND ?
 			AND ${PLAYABLE}
@@ -333,7 +333,7 @@ export type SessionPlan =
  */
 async function reviewStages(db: Db, userId: string, week: any, focus: string, size: { focus: number }, rules: LevelRules, taken: Taken, fit: Fit): Promise<Stage[] | null> {
 	const again = (await db.raw(`
-		SELECT i.id FROM learn_item_seen s JOIN learn_items i ON i.id = s.item_id JOIN learn_passages p ON p.id = i.passage_id
+		SELECT i.id FROM learn_item_seen s JOIN daily_learn_items i ON i.id = s.item_id JOIN learn_passages p ON p.id = i.passage_id
 		WHERE s.user_id = ? AND i.active AND i.state = 'practice' AND p.pool = 'practice' AND i.family = ? AND ${PLAYABLE}
 		ORDER BY (s.seen_at >= ?::date) DESC, (coalesce(s.owed, 0) > 0) DESC, random()
 		LIMIT ?`, [userId, focus, week.week_start, size.focus])).rows.map((x: any) => x.id as string);

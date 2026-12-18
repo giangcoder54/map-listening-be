@@ -27,7 +27,7 @@ import { buySession, extraSession, finishSession, getSession, knownWord, reportQ
 import { mistakes } from '../lib/level/mistakes';
 import { saveElFound, saveIlLabels } from '../lib/level/causes';
 import { saveLookup } from '../lib/level/lookups';
-import { buyTest, moveDown, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/level/levelTest';
+import { buyTest, moveDown, reportTestQuestion, skipTest, saveTestAnswer, startTest, submitTest, testInfo, testResult } from '../lib/level/levelTest';
 
 export function registerLevelRoutes(router: any, context: any) {
 	const { database, logger } = context;
@@ -70,6 +70,7 @@ export function registerLevelRoutes(router: any, context: any) {
 	router.post('/level/test/start', route('test start', (u, _req, lang) => startTest(database, u, lang)));
 	router.post('/level/test/buy', route('test buy', (u, _req, lang) => buyTest(database, u, lang)));
 	router.post('/level/test/:id/answer', route('test answer', (u, req) => saveTestAnswer(database, u, id(req), req.body || {})));
+	router.post('/level/test/:id/report', route('test report', (u, req) => reportTestQuestion(database, u, id(req), req.body || {})));
 	router.post('/level/test/:id/submit', route('test submit', (u, req, lang) => submitTest(database, u, id(req), lang)));
 	router.get('/level/test/:id/result', route('test result', (u, req, lang) => testResult(database, u, id(req), lang)));
 }

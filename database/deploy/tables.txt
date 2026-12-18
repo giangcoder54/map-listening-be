@@ -103,6 +103,7 @@ learner_skill user
 learning_events user
 level_history user
 level_issues user
+result_adjustments user
 lex_known user
 lex_suggestions user
 listening_answers user

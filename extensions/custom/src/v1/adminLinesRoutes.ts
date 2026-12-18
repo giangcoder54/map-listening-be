@@ -10,7 +10,7 @@
  *   POST   /admin/videos/:id/lines          { after_ms?, text, start_ms, end_ms } a new line
  *   POST   /admin/videos/:id/lines/fill     the video's transcript copied in as lines (videos without lines yet)
  *   DELETE /admin/videos/:id/outdated       "seen": the transcript change no longer listed
- *   PUT    /admin/lines/:id                 { text?, start_ms?, end_ms?, translations_ok? } through saveLine()
+ *   PUT    /admin/lines/:id                 { text?, start_ms?, end_ms?, expected?, subtitle? } through saveLine()
  *   DELETE /admin/lines/:id                 a line no Intensive sentence uses
  *
  * `:id` of a video is source_videos.id or its YouTube id.
@@ -18,7 +18,7 @@
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { tokens } from '../lib/intensive';
-import { LINE_STD, LineError, lineWarnings, putSub, saveLine, subsOfLines, usedIn } from '../lib/lines';
+import { LINE_STD, LineError, lineWarnings, lockLine, previewLineEdit, queueLineEdit, resolveLineEdit, saveLine, saveLineSubtitle, subsOfLines, usedIn } from '../lib/lines';
 import { aiConfigured } from '../lib/ai';
 
 export function registerAdminLinesRoutes(router: any, context: any) {
@@ -58,14 +58,11 @@ export function registerAdminLinesRoutes(router: any, context: any) {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id) || typeof req.body?.text !== 'string') return res.status(400).json({ success: false, message: 'Bad request' });
 		const lang = await langOf(req.body?.lang);
-		const line = await database('video_lines').where({ id, kind: 'sentence' }).first('id');
-		if (!line) return res.status(404).json({ success: false, message: 'Not found' });
-		const origin = req.body?.origin === 'ai' ? 'ai' : 'human';
-		// The AI only fills a gap or refreshes its own text: what a person wrote is never overwritten by it
-		if (origin === 'ai' && (await database('video_line_translations').where({ line_id: id, languages_code: lang, origin: 'human' }).first('id'))) {
-			throw new LineError('Bản dịch này do người sửa, AI không ghi đè', 409);
-		}
-		await putSub(database, id, lang, req.body.text, origin);
+		const origin = req.body.origin === 'ai' ? 'ai' : 'human';
+		await database.transaction(async (trx: any) => {
+			await lockLine(trx, id, req.body.expected);
+			await saveLineSubtitle(trx, id, { lang, text: req.body.text, expectedText: req.body.expected_sub }, origin);
+		});
 		return res.json({ success: true, data: null });
 	}));
 
@@ -135,29 +132,69 @@ export function registerAdminLinesRoutes(router: any, context: any) {
 		return res.json({ success: true, data: null });
 	}));
 
+	router.post('/admin/lines/:id/impact', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
+		const { text, start_ms, end_ms, expected } = req.body || {};
+		const data = await previewLineEdit(database, id, { text, start_ms, end_ms }, expected);
+		return res.json({ success: true, data });
+	}));
+
+	router.get('/admin/line-reviews', staff(async (req, res) => {
+		const video = String(req.query?.video || '');
+		if (!UUID_RE.test(video)) throw new LineError('Video không hợp lệ', 400);
+		const data = await database('transcript_line_reviews as r').join('video_lines as v', 'v.id', 'r.line_id')
+			.where('v.source_video_id', video).whereNull('r.resolved_at')
+			.select('r.id', 'r.line_id', 'r.draft', 'r.created_at').orderBy('r.created_at');
+		return res.json({ success: true, data: { reviews: data, can_review: !!req.accountability.admin } });
+	}));
+
+	router.post('/admin/line-reviews/:id/resolve', staff(async (req, res) => {
+		if (!req.accountability.admin) throw new LineError('Chỉ quản trị viên được duyệt thay đổi', 403);
+		const id = String(req.params.id);
+		const decision = req.body?.decision;
+		if (!UUID_RE.test(id) || !['published', 'discarded'].includes(decision)) throw new LineError('Thao tác không hợp lệ', 400);
+		await resolveLineEdit(database, id, String(req.accountability.user), decision);
+		return res.json({ success: true, data: null });
+	}));
+
 	router.put('/admin/lines/:id', staff(async (req, res) => {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const b = req.body || {};
 		if (!['text', 'start_ms', 'end_ms'].some((k) => b[k] !== undefined)) return res.status(400).json({ success: false, message: 'Nothing to change' });
-		const data = await saveLine(database, id, { text: b.text, start_ms: b.start_ms, end_ms: b.end_ms }, { translationsOk: !!b.translations_ok });
+		let subtitle;
+		if (b.subtitle !== undefined) {
+			if (!b.subtitle || typeof b.subtitle.text !== 'string' || typeof b.subtitle.lang !== 'string') throw new LineError('Bản dịch không hợp lệ', 400);
+			subtitle = { lang: await langOf(b.subtitle.lang), text: b.subtitle.text, expectedText: b.subtitle.expected_text };
+		}
+		const patch = { text: b.text, start_ms: b.start_ms, end_ms: b.end_ms };
+		const opts = { expected: b.expected, subtitle, author: String(req.accountability.user) };
+		const data = await database.transaction(async (trx: any) =>
+			await queueLineEdit(trx, id, patch, opts) ?? await saveLine(trx, id, patch, opts));
 		return res.json({ success: true, data });
 	}));
 
 	router.delete('/admin/lines/:id', staff(async (req, res) => {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
-		if (await database('il_sentences').where('line_id', id).first('id')) {
-			throw new LineError('Câu đang là một câu của bài Intensive: xoá câu trong bài Intensive trước', 409);
-		}
-		if (await database('question_lines').where('line_id', id).first('line_id')) {
-			throw new LineError('Câu đang là đáp án của một câu hỏi: đổi đáp án của câu hỏi trước', 409);
-		}
-		if ((await database('diag_items').where('line_id', id).first('id')) || (await database('diag_question_lines').where('line_id', id).first('line_id'))) {
-			throw new LineError('Câu đang được dùng trong một đề test nghe: đổi câu của câu hỏi đó trước', 409);
-		}
-		const n = await database('video_lines').where({ id, kind: 'sentence' }).delete();
-		if (!n) return res.status(404).json({ success: false, message: 'Not found' });
+		await database.transaction(async (trx: any) => {
+			await lockLine(trx, id);
+			if (await trx('transcript_line_reviews').where('line_id', id).whereNull('resolved_at').first('id')) {
+				throw new LineError('Dòng đang có bản sửa chờ duyệt', 409);
+			}
+			if (await trx('il_sentences').where('line_id', id).first('id')) {
+				throw new LineError('Câu đang là một câu của bài Intensive: xoá câu trong bài Intensive trước', 409);
+			}
+			if (await trx('question_lines').where('line_id', id).first('line_id')) {
+				throw new LineError('Câu đang là đáp án của một câu hỏi: đổi đáp án của câu hỏi trước', 409);
+			}
+			const uses = (await usedIn(trx, [id])).get(id) ?? [];
+			if (uses.some((use) => use.kind === 'diag' || !['draft', 'retired'].includes(use.status))) {
+				throw new LineError('Câu đang được dùng trong nội dung đã phát hành', 409);
+			}
+			await trx('video_lines').where({ id, kind: 'sentence' }).delete();
+		});
 		return res.json({ success: true, data: null });
 	}));
 }

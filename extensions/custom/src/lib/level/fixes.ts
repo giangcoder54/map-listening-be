@@ -67,7 +67,7 @@ export async function pickFixes(db: Db, userId: string, n: number, take: (c: Can
 			SELECT i.id, i.family, i.b, i.level, i.uses, p.source_video_id AS video, p.start_ms AS start, p.end_ms AS "end", i.source = 'il_trap' AS typed,
 				(? AND i.skill_id IS NOT DISTINCT FROM ?::uuid) AS rule, (? AND i.format = ?) AS form,
 				EXISTS (SELECT 1 FROM user_topic_prefs t WHERE t.user_id = ? AND t.topic = p.topic) AS favourite
-			FROM learn_items i JOIN learn_passages p ON p.id = i.passage_id
+			FROM daily_learn_items i JOIN learn_passages p ON p.id = i.passage_id
 			WHERE i.active AND i.state = 'practice' AND p.pool = 'practice'
 				AND i.family = ? AND i.level BETWEEN ? AND ? AND i.id <> ?
 				AND ${PLAYABLE}

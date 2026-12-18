@@ -215,11 +215,13 @@ export function registerRunLessonRoutes(router: any, context: any) {
 				const clipRow = await trx('listening_clips').where('id', item.clip_id).first();
 				if (!lessonRow || !clipRow) return { status: 409 as const, code: 'CLIP_GONE' };
 
-				const answer = answerOf(clipRow, lessonRow.text, lessonRow.answer_mode);
+				const snapshot = run.mode === 'bank' ? item.bank_snapshot : undefined;
+				const graded = snapshot?.row ?? clipRow;
+				const answer = answerOf(graded, snapshot?.lesson.text ?? lessonRow.text, snapshot?.answer_mode ?? lessonRow.answer_mode);
 				const clip: PoolClip = {
-					id: clipRow.id, role: clipRow.role, answer, focus: String(clipRow.focus_text || '').trim() || null,
-					difficulty: clipRow.difficulty, forced: clipRow.answer_format, hasChoices: true,
-					accept: acceptOf(clipRow.accept_also),
+					id: graded.id, role: graded.role, answer, focus: String(graded.focus_text || '').trim() || null,
+					difficulty: graded.difficulty, forced: graded.answer_format, hasChoices: true,
+					accept: acceptOf(graded.accept_also),
 				};
 				const given = String(body.answer ?? '').slice(0, 255);
 				const hint = body.hint === true;
@@ -315,6 +317,7 @@ export function registerRunLessonRoutes(router: any, context: any) {
 					// The lesson learned (a review lesson's items come from the lessons it reviews)
 					status: 200 as const, again: false, lessonId: (run.mode === 'learn' ? run.lesson_id : lessonId) as string, first: position === 0 && run.mode === 'learn', record,
 					mode: run.mode as Mode, clipRow, clipLessonId: lessonId as string, lessonText: lessonRow.text as string, answerMode: lessonRow.answer_mode,
+					snapshot,
 					premiumLesson: !!lessonRow.is_premium, phase: item.phase as string, hinted: hint, listensUsed: listens,
 					upcoming: items.filter((it, i) => i > position && !it.result).map((it) => it.clip_id),
 					// A miss about the rule (the focus words): another word misheard is not what a trap shows
@@ -343,7 +346,7 @@ export function registerRunLessonRoutes(router: any, context: any) {
 
 			// A failure here never loses the answer
 			if (learner.userId && out.record) {
-				const rec = await recordAnswers(database, learner.userId, [{ item: { source: 'clip', sourceId: out.record.clipId }, right: out.record.right, assisted: out.record.assisted }])
+				const rec = await recordAnswers(database, learner.userId, [{ item: { source: 'clip', sourceId: out.record.clipId }, right: out.record.right, assisted: out.record.assisted }], { practice: true })
 					.catch((e: any) => { logger?.error?.(`[level] clip answer: ${e?.message}`); return null; });
 				// The page adds these up over the run and shows "Nối âm 62% → 65%" at its end
 				if (rec?.moves.length) (out.data as any).skills = await namedMoves(database, rec.moves, langOf(req.body?.lang ?? req.query?.lang)).catch(() => []);
@@ -394,7 +397,7 @@ export function registerRunLessonRoutes(router: any, context: any) {
 				: null;
 			// What the clip's lines mean, in the page's language (body.locale): shown now it is answered
 			const subs = await subsOf(database, out.clipRow.id, body.locale).catch(() => null);
-			const clip = await revealedClip(database, out.clipRow.id, out.clipLessonId, out.lessonText, out.answerMode).catch(() => null);
+			const clip = await revealedClip(database, out.clipRow.id, out.clipLessonId, out.lessonText, out.answerMode, out.snapshot).catch(() => null);
 			return res.json({ success: true, data: { ...out.data, rewards, coins, contrast, subs, clip, card } });
 		} catch (error) {
 			return fail(res, 'Answer', error);

@@ -27,6 +27,10 @@ export type LevelRules = {
 	extra_price: number; buy_price: number; retake_price: number; pass_total: number; pass_skill: number
 	/** 1: a skipped weekly test means no new lessons the week after. Off until the pages can offer the bought test */
 	lock_skipped_test: number
+	/** Trial questions in a weekly test (0-2, do not score): at most this many, and 1 = the time is raised by ceil(T x K / N) seconds for K trials among N scored ones */
+	trials_max: number; trial_time_on: number
+	/** Weight of a first independent answer in self-practice (Kho, Intensive, Extensive) against the daily session's 1 (trial: 0.5) */
+	practice_weight: number
 	/** A weekly-test question can come back to the same learner after this many days (they no longer remember it) */
 	test_reuse_days: number
 	/** Miss causes (lib/level/causes.ts): the week's focus turns to a sound skill after cause_min "did not hear the
@@ -53,9 +57,9 @@ export const DEFAULT_LEVEL_RULES: LevelRules = {
 	forget_after_days: 21, forget_per_week: 0.1, forget_max: 0.5,
 	bar_full_at: 80, bar_cap: 95,
 	seen_days: 30, stretch_share: 0.2, 
-	gems_stage: 2, gems_session: 4, gems_test: 25, gems_level_up: 100, gems_min_pct: 50,
-	extra_price: 60, buy_price: 40, retake_price: 60, pass_total: 80, pass_skill: 70,
-	lock_skipped_test: 0, test_reuse_days: 70,
+	gems_stage: 2, gems_session: 4, gems_test: 30, gems_level_up: 100, gems_min_pct: 50,
+	extra_price: 40, buy_price: 40, retake_price: 60, pass_total: 80, pass_skill: 70,
+	lock_skipped_test: 0, test_reuse_days: 70, trials_max: 2, trial_time_on: 1, practice_weight: 0.5,
 	cause_min: 3, cause_days: 2, cause_window_days: 14, cause_mix_min: 2, cause_mix_days: 7,
 	fix_on: 1, fix_tries: 3, fix_expire_days: 14, fix_max_20: 3, fix_max_25: 4, fix_max_30: 5,
 	fit_on: 1, fit_target: 0.72, fit_target_easy: 0.8, fit_target_hard: 0.62, fit_width: 0.12, fit_topic_boost: 2, fit_down: 2, fit_up: 1,
@@ -87,9 +91,9 @@ export function fadedTheta(theta: number, lastAt: Date | string | null | undefin
 	return theta - Math.min(r.forget_max, ((days - r.forget_after_days) / 7) * r.forget_per_week);
 }
 
-export function step(theta: number, n: number, b: number, right: boolean, test: boolean, r: LevelRules) {
+export function step(theta: number, n: number, b: number, right: boolean, test: boolean, r: LevelRules, weight = 1) {
 	const surprise = (right ? 1 : 0) - chance(theta, b);
-	return { theta: theta + kOf(n, test, r) * surprise, b: b - r.b_step * surprise };
+	return { theta: theta + kOf(n, test, r) * weight * surprise, b: b - r.b_step * surprise };
 }
 
 /** The percent a learner reads: the chance of getting an item of the next level right */
@@ -152,7 +156,7 @@ export type Answer = {
 /** A skill's percent before and after one call of recordAnswers (only the ones that changed), for "Nối âm 62% → 65%" */
 export type SkillMove = { family: string; before: number; after: number };
 
-export async function recordAnswers(db: Db, userId: string, answers: Answer[], opts: { test?: boolean } = {}): Promise<{ counted: number; seen: number; moves: SkillMove[] }> {
+export async function recordAnswers(db: Db, userId: string, answers: Answer[], opts: { test?: boolean; practice?: boolean } = {}): Promise<{ counted: number; seen: number; moves: SkillMove[] }> {
 	if (!userId || !answers.length) return { counted: 0, seen: 0, moves: [] };
 	const run = async (trx: Db) => {
 		// one writer per learner, so two lessons finishing together do not lose a place
@@ -170,12 +174,15 @@ export async function recordAnswers(db: Db, userId: string, answers: Answer[], o
 			}
 			let fresh = true;
 			if (item) {
-				const rows = await trx.raw(`
-					INSERT INTO learn_item_seen (user_id, item_id, passage_id, last_right, in_test) VALUES (?, ?, ?, ?, ?)
+				// Met is not counted: only the first independent answer counts (under this learner's lock), and whichever
+				// source it comes from sets the weight once. A later answer from another source adds nothing, no top-up.
+				const counted = !!(await trx('learn_item_seen').where({ user_id: userId, item_id: item.id }).first('counted_at'))?.counted_at;
+				fresh = !counted && !a.assisted;
+				await trx.raw(`
+					INSERT INTO learn_item_seen (user_id, item_id, passage_id, last_right, in_test, counted_at) VALUES (?, ?, ?, ?, ?, CASE WHEN ? THEN now() END)
 					ON CONFLICT (user_id, item_id) DO UPDATE SET seen_at = now(), times = learn_item_seen.times + 1,
-						last_right = EXCLUDED.last_right, in_test = learn_item_seen.in_test OR EXCLUDED.in_test
-					RETURNING (xmax = 0) AS fresh`, [userId, item.id, item.passage_id, a.right, !!opts.test]);
-				fresh = !!rows.rows[0]?.fresh;
+						last_right = EXCLUDED.last_right, in_test = learn_item_seen.in_test OR EXCLUDED.in_test,
+						counted_at = COALESCE(learn_item_seen.counted_at, EXCLUDED.counted_at)`, [userId, item.id, item.passage_id, a.right, !!opts.test, fresh]);
 				seen++;
 			}
 			const family: string | null = item?.family ?? a.family ?? null;
@@ -186,7 +193,7 @@ export async function recordAnswers(db: Db, userId: string, answers: Answer[], o
 			const theta = row ? fadedTheta(Number(row.theta), row.last_at, rules) : bOfLevel(own);
 			const n = Number(row?.n) || 0;
 			const b = item ? Number(item.b) : bOfLevel(a.level ?? own);
-			const next = step(theta, n, b, a.right, !!opts.test, rules);
+			const next = step(theta, n, b, a.right, !!opts.test, rules, opts.practice ? rules.practice_weight : 1);
 			thetas.set(family, { from: thetas.get(family)?.from ?? theta, to: next.theta });
 			await trx.raw(`
 				INSERT INTO learner_skill (user_id, family, theta, n) VALUES (?, ?, ?, 1)

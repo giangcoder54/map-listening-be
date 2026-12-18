@@ -84,6 +84,20 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { items: rows.map((r: any) => ({ ...r, thumbnail: thumbOf(r), full_count: undefined })), total: rows[0]?.full_count || 0, page, limit } });
 	}));
 
+	/** What learners reported (el_issues), newest first; PUT marks one as done / new again. Before /admin/extensive/:id */
+	router.get('/admin/extensive/issues', staff(async (req, res) => {
+		const status = req.query?.status === 'done' ? 'done' : 'new';
+		const items = await database('el_issues as i').join('el_lessons as l', 'l.id', 'i.lesson_id')
+			.leftJoin('directus_users as u', 'u.id', 'i.user_id')
+			.select('i.id', 'i.issue', 'i.comment', 'i.status', 'i.delivery', 'i.date_created', 'l.id as lesson_id', 'l.title', 'u.email')
+			.where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
+		return res.json({ success: true, data: { items } });
+	}));
+	router.put('/admin/extensive/issues/:id', staff(async (req, res) => {
+		if (!/^[0-9a-f-]{36}$/i.test(String(req.params.id))) return res.status(404).json({ success: false, message: 'Not found' });
+		await database('el_issues').where({ id: req.params.id }).update({ status: req.body?.status === 'done' ? 'done' : 'new' });
+		return res.json({ success: true });
+	}));
 	router.get('/admin/extensive/coverage', staff(async (_req, res) => {
 		const { rows } = await database.raw(`SELECT topic, level, count(*) FILTER (WHERE status = 'published')::int AS published, count(*) FILTER (WHERE status = 'draft')::int AS draft
 			FROM el_lessons GROUP BY topic, level`);
@@ -111,6 +125,18 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			ORDER BY (sv.transcript_kind = 'manual') DESC, t.duration_s
 			LIMIT ${limit} OFFSET ${(page - 1) * limit}`, params);
 		return res.json({ success: true, data: { items: rows.map((r: any) => ({ ...r, thumbnail: thumbOf(r), full_count: undefined })), total: rows[0]?.full_count || 0, page, limit } });
+	}));
+
+	/** Each version of the lesson that learners were given (el_delivered_versions): goes, how they scored, how many reported */
+	router.get('/admin/extensive/:id/versions', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return bad(res, 'Bad id');
+		const rows = (await database.raw(`SELECT v.version_hash AS hash, min(a.date_created) AS first_at, count(*)::int AS starts, count(a.finished_at)::int AS finished,
+				round(100.0 * sum(a.right_count) FILTER (WHERE a.finished_at IS NOT NULL) / nullif(sum(a.total) FILTER (WHERE a.finished_at IS NOT NULL), 0))::int AS right_pct,
+				(SELECT count(*)::int FROM el_issues i WHERE i.lesson_id = a.lesson_id AND (i.delivery->>'attempt_id')::uuid = ANY(array_agg(a.id))) AS reports
+			FROM el_attempts a JOIN el_attempt_versions v ON v.attempt_id = a.id
+			WHERE a.lesson_id = ? GROUP BY v.version_hash, a.lesson_id ORDER BY min(a.date_created)`, [id])).rows;
+		return res.json({ success: true, data: rows });
 	}));
 
 	router.get('/admin/extensive/:id', staff(async (req, res) => {
