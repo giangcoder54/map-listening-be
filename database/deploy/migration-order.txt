@@ -98,3 +98,4 @@
 2027-03-31_merge_review_issue_reports.sql
 2027-04-01_result_adjustments.sql
 2027-04-02_hide_have_would_contractions.sql
+2027-04-03_hide_too_easy_clips.sql
