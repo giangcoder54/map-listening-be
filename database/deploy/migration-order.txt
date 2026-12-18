@@ -101,3 +101,4 @@
 2027-04-03_hide_too_easy_clips.sql
 2027-04-04_hide_plain_word_clips.sql
 2027-04-05_hide_easy_phrases.sql
+2027-04-06_hide_first_grade_words.sql
