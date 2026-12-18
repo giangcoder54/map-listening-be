@@ -37,6 +37,7 @@ import { registerAdminStarRoutes } from './adminStarRoutes';
 import { registerDykRoutes } from './dykRoutes';
 import { registerEventRoutes } from './eventRoutes';
 import { registerAdminLibraryRoutes } from './adminLibraryRoutes';
+import { registerAdminVideoUsageRoutes } from './adminVideoUsageRoutes';
 import { registerExtensiveRoutes } from './extensiveRoutes';
 import { registerDictRoutes } from './dictRoutes';
 import { registerAdminExtensiveRoutes } from './adminExtensiveRoutes';
@@ -362,6 +363,7 @@ export default defineEndpoint((router, context) => {
 	registerAdminQuoteRoutes(router, context);
 	registerAdminStarRoutes(router, context);
 	registerAdminLibraryRoutes(router, context);
+	registerAdminVideoUsageRoutes(router, context);
 	registerExtensiveRoutes(router, context);
 	registerDictRoutes(router, context);
 	registerAdminExtensiveRoutes(router, context);

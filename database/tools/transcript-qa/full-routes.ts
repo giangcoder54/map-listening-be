@@ -11,6 +11,7 @@ import { registerAdminTestRoutes } from '../../../extensions/custom/src/v1/admin
 import { registerAdminExtensiveRoutes } from '../../../extensions/custom/src/v1/adminExtensiveRoutes';
 import { staffRole } from '../../../extensions/custom/src/lib/staff';
 import { registerAdminLibraryRoutes } from '../../../extensions/custom/src/v1/adminLibraryRoutes';
+import { registerAdminVideoUsageRoutes } from '../../../extensions/custom/src/v1/adminVideoUsageRoutes';
 import { registerReviewRoutes } from '../../../extensions/custom/src/v1/reviewRoutes';
 import { registerFeedbackRoutes } from '../../../extensions/custom/src/v1/feedbackRoutes';
 
@@ -30,6 +31,7 @@ function register(router: any, context: any) {
     registerAdminExtensiveRoutes(router, context);
     registerFeedbackRoutes(router, context);
     registerReviewRoutes(router, context);
+    registerAdminVideoUsageRoutes(router, context);
     registerAdminLibraryRoutes(router, context);
 }
 
