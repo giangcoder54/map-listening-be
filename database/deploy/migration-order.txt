@@ -102,3 +102,7 @@
 2027-04-04_hide_plain_word_clips.sql
 2027-04-05_hide_easy_phrases.sql
 2027-04-06_hide_first_grade_words.sql
+2027-04-07_wrong_explanation_issue.sql
+2027-04-08_dictate_sentences.sql
+2027-04-09_diag_forms_typed.sql
+2027-04-10_report_handling.sql

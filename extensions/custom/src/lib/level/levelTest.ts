@@ -323,7 +323,7 @@ export async function placementOffer(db: Db, userId: string, level: number): Pro
 	const since = profile?.level_at ?? new Date(0);
 	const sessions = await db('plan_sessions').where({ user_id: userId, status: 'finished' }).where('finished_at', '>', since).orderBy('finished_at', 'desc').limit(3).select('stages', 'feel');
 	const shares: (number | null)[] = sessions.map((s: any) => {
-		const stages = (parse(s.stages) || []).filter((x: any) => x.total > 0);
+		const stages = (parse(s.stages) || []).filter((x: any) => x.total > 0 && !x.whole);
 		const total = stages.reduce((n: number, x: any) => n + x.total, 0);
 		return total ? stages.reduce((n: number, x: any) => n + (x.right || 0), 0) / total : null;
 	});

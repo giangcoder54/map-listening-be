@@ -88,3 +88,14 @@ test('updateGroups drops FAST/ACCENT context objects instead of crashing', () =>
 	const g: any = { FAST: { status: 'ok', pct: 50 }, DECODE: { last: [1], n: 1, refs: [], tier: 'unknown' } };
 	assert.doesNotThrow(() => updateGroups(g, [{ group: 'DECODE', family: null, value: 1 }], 'r', R, null));
 });
+test('a whole sentence: the skill is read from its phrase, the percent from the share of its words', () => {
+	const i: Item = { ...item('a', 'decode', 'DECODE', 'D1', 2), mode: 'full', target: 'kind of', sentence: "I kind of knew we'd have to leave early." };
+	const all = gradeItem(i, { item_id: 'a', option_id: null, typed: "i kind of knew wed have to leave early" });
+	assert.deepEqual([all.right, all.share, all.evidence[0]!.value], [true, 1, 1]);
+	const missed = gradeItem(i, { item_id: 'a', option_id: null, typed: "i knew we'd have to leave early", slow_typed: "i kind of knew" });
+	assert.deepEqual([missed.right, missed.final_right, missed.evidence[0]!.family, missed.evidence[0]!.value], [false, true, 'D1', 0]);
+	assert.ok(missed.share > 0.7 && missed.share < 0.8);
+	const r = gradeTest(form, [i], [], [{ item_id: 'a', option_id: null, typed: "i knew we'd have to leave early" }], [], {}, R);
+	assert.ok(r.percent > 70 && r.percent < 85);
+	assert.equal(gradeItem(i, { item_id: 'a', option_id: null, typed: '' }).share, 0);
+});

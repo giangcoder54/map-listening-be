@@ -26,6 +26,7 @@ import { isStaff } from '../lib/staff';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { verifyTurnstile } from '../lib/growth/turnstile';
 import { notify } from '../lib/notify';
+import { QUESTION_ISSUES } from '../lib/issueDelivery';
 
 const ANON_ID_RE = /^[A-Za-z0-9-]{16,64}$/;
 export const FEEDBACK_TAGS = ['too_hard', 'too_easy', 'wrong_answer', 'subtitle_off', 'unclear_explanation', 'video_issue'] as const;
@@ -46,7 +47,7 @@ export const QUESTIONS: Record<string, Record<string, readonly string[]>> = {
 		explanation: ['up', 'down', 'still_unclear', 'need_example', 'wrong', 'too_long'],
 	},
 	issue: {
-		clip_issue: ['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'],
+		clip_issue: QUESTION_ISSUES,
 	},
 };
 const answersOf = (kind: string, question: string) => {

@@ -6,7 +6,7 @@
  * Rules are data: thresholds come in as `Rules` (growth_settings.diag_rules), groups and families are codes
  * (diag_groups). Nothing about a language or a screen lives here. docs/diagnostic-plan.md section A.
  */
-import { typedRight, sameAsOption } from './diagTyped'
+import { typedRight, typedWhole, sameAsOption } from './diagTyped'
 
 
 export type Rules = {
@@ -38,8 +38,8 @@ export type Option = { id: string; is_right: boolean; text?: string; cause_group
 export type Item = {
 	id: string; part: string; group: string | null; family: string | null; level: number; weight: number
 	wpm?: number | null; accent?: string | null; options: Option[]
-	/** 'type': the learner types the phrase (no options shown); 'choice': picks one (default) */
-	mode?: 'choice' | 'type'; target?: string
+	/** 'type': the learner types the phrase (no options shown); 'full': the whole sentence; 'choice': picks one (default) */
+	mode?: 'choice' | 'type' | 'full'; target?: string; sentence?: string
 	/** Difficulty of the sentence on the learner's 1-9 scale (the lesson's level9); `level` above is only the weight class */
 	level9?: number | null
 }
@@ -75,15 +75,18 @@ export type Graded = {
 	final_right: boolean      // right at the first listen or after hearing it slowly (anchors decide the early stop on this)
 	evidence: Evidence[]
 	cause: { group: string | null; family: string | null } | null
+	/** what it adds to the percent, 0 to 1: a whole sentence counts by its words */
+	share: number
 }
 
 /** One question: the evidence it gives. Right first → 1. Wrong → what kind of miss (VOCAB, or DECODE with the family of the wrong option picked). */
 export function gradeItem(item: Item, a: AnswerIn): Graded {
 	const right = item.options.find((o) => o.is_right)
 	const typedMode = item.mode === 'type'
+	const whole = item.mode === 'full' ? typedWhole(item.sentence || '', item.target || '', a.typed) : null
 	const refs = [item.target || '', right?.text || '']
-	const first = typedMode ? typedRight(refs, a.typed) : !!right && a.option_id === right.id
-	const slowRight = !first && (typedMode ? typedRight(refs, a.slow_typed) : !!a.slow_option_id && a.slow_option_id === right?.id)
+	const first = whole ? whole.right : typedMode ? typedRight(refs, a.typed) : !!right && a.option_id === right.id
+	const slowRight = !first && (whole ? typedWhole(item.sentence || '', item.target || '', a.slow_typed).right : typedMode ? typedRight(refs, a.slow_typed) : !!a.slow_option_id && a.slow_option_id === right?.id)
 	const group = item.part === 'accent' ? 'DECODE' : item.group
 	const ev = (g: string, f: string | null, value: 0 | 1): Evidence => ({ group: g, family: f, value, itemLevel: item.level9 ?? null, wpm: item.wpm ?? null, accent: item.accent ?? null })
 	const out: Evidence[] = []
@@ -105,7 +108,7 @@ export function gradeItem(item: Item, a: AnswerIn): Graded {
 			}
 		}
 	}
-	return { item_id: item.id, right: first, final_right: first || slowRight, evidence: out, cause }
+	return { item_id: item.id, right: first, final_right: first || slowRight, evidence: out, cause, share: whole ? whole.share : first ? 1 : 0 }
 }
 
 export type GroupResult = { n: number; right: number; pct: number | null; status: Status; estimate: boolean }
@@ -160,8 +163,8 @@ export function gradeTest(form: Form, items: Item[], questions: Question[], answ
 	for (const item of asked) {
 		const g = gradeItem(item, by.get(item.id)!)
 		total += item.weight
-		if (g.right) got += item.weight
-		else missed.push(item.id)
+		got += item.weight * g.share
+		if (!g.right) missed.push(item.id)
 		evidence.push(...g.evidence)
 	}
 	// The long passage: one point each, MEANING. Read-then-answer-again decides M1 (heard badly) or M2 (cannot parse: not a listening miss)

@@ -56,6 +56,7 @@ import { isStaff } from '../lib/staff';
 import { MAX_FREEZES, recordPractice, vnDay } from '../lib/gems/xp';
 import { touchStudy } from '../lib/studyTime';
 import { aiConfigured } from '../lib/ai';
+import { QUESTION_ISSUES } from '../lib/issueDelivery';
 import { bareKey, explainBatch, missWords, type BatchSentence, type ExplainItem } from '../lib/ilExplain';
 
 const KEY_RE = /^[a-z0-9]{8}$/;
@@ -686,7 +687,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const lesson = await findLesson(String(req.params?.key || ''));
 		if (!lesson) return res.status(404).json({ success: false, message: 'Lesson not found' });
 		const issue = String(req.body?.issue || '');
-		if (!['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'].includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
+		if (!QUESTION_ISSUES.includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
 		const str = (v: unknown, n: number) => (typeof v === 'string' ? v.trim().slice(0, n) || null : null);
 		const n = Number(req.body?.sentence);
 		const sentenceN = Number.isInteger(n) && n > 0 && n < 500 ? n : null;
@@ -699,7 +700,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			const s = sentenceN ? pinned.sentences.find((x) => x.n === sentenceN) : null;
 			delivery = {
 				attempt_id: attempt.id, seq: attempt.seq, video_id: pinned.video_id,
-				...(s ? { sentence: { id: s.id, n: s.n, text: s.text, start_ms: s.start_ms, end_ms: s.end_ms, sub: s.sub, key_words: s.key_words } } : {}),
+				...(s ? { sentence: { id: s.id, n: s.n, text: s.text, start_ms: s.start_ms, end_ms: s.end_ms, sub: s.sub, key_words: s.key_words, ...(issue === 'wrong_explanation' ? { traps: s.traps } : {}) } } : {}),
 				...(issue === 'wrong_answer' ? { gist: { prompt: pinned.gist.prompt, options: pinned.gist.options, answer: pinned.gist.answer } } : {}),
 			};
 		}

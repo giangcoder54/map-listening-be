@@ -2,7 +2,8 @@ import type { BankRevisionRef } from './bankQuestionRevision';
 import type { Proof } from './answerLines';
 import type { Format } from './runs';
 
-export const QUESTION_ISSUES = ['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'];
+/** Every report box takes these; the same list is a CHECK on level_issues, il_issues and el_issues (migration 2027-04-07) */
+export const QUESTION_ISSUES = ['subtitle_off', 'wrong_answer', 'marked_wrong', 'wrong_explanation', 'video_issue', 'other'];
 
 export type IssueDelivery = {
 	channel?: 'bank' | 'sense' | 'test' | 'review';
@@ -19,4 +20,6 @@ export type IssueDelivery = {
 	answer_id: string;
 	submitted_option_id: string | null;
 	lines: Proof[];
+	/** The explanation the learner read, on a 'wrong_explanation' report */
+	explain?: string | null;
 };

@@ -19,6 +19,7 @@
  */
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
+import { gapOf } from '../lib/diag/diagGap';
 import { applyEvidence, intensiveEvidence } from '../lib/evidence';
 
 const PARTS = ['anchor', 'decode', 'speed', 'vocab', 'accent', 'word', 'number', 'phrase', 'meaning'];
@@ -40,7 +41,7 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 	router.get('/admin/diag/forms', staff(async (_req: any, res: any) => {
 		const rows = (await database.raw(`SELECT f.id, f.code, f.status, f.title, f.note, f.level_bands, f.for_levels, f.date_updated,
 			(SELECT count(*)::int FROM diag_items i WHERE i.form_id = f.id) AS items,
-			(SELECT count(*)::int FROM diag_items i WHERE i.form_id = f.id AND i.mode = 'type') AS typed,
+			(SELECT count(*)::int FROM diag_items i WHERE i.form_id = f.id AND i.mode IN ('type', 'full')) AS typed,
 			(SELECT round(avg(s.wpm))::int FROM diag_items i JOIN il_sentences s ON s.id = i.il_sentence_id WHERE i.form_id = f.id) AS wpm,
 			(SELECT count(*)::int FROM diag_questions q WHERE q.form_id = f.id) AS questions,
 			(SELECT count(*)::int FROM diag_attempts a WHERE a.form_id = f.id) AS attempts,
@@ -253,8 +254,12 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 		if (!line) return { error: 'Chưa chọn câu trong video' };
 		const target = String(b.target_text || '').trim().slice(0, 200);
 		if (!target) return { error: 'Cụm cần nghe không được trống' };
-		const options = (Array.isArray(b.options) ? b.options : []).map((o: any) => ({ text: String(o?.text || '').trim().slice(0, 200), is_right: !!o?.is_right, cause_group: o?.cause_group || null, cause_family: o?.cause_family || null })).filter((o: any) => o.text);
-		if (options.length < 2 || options.length > 6) return { error: 'Cần từ 2 đến 6 đáp án' };
+		const mode = b.mode === 'type' || b.mode === 'full' ? b.mode : 'choice';
+		// A whole sentence is typed: no options to write, the phrase itself is the one right answer
+		if (mode === 'full' && !gapOf(line.text, target)) return { error: 'Cụm cần nghe không nằm trong câu' };
+		if (mode === 'full' && part === 'anchor') return { error: 'Câu mốc dễ không dùng dạng chép cả câu' };
+		const options = mode === 'full' ? [{ text: target, is_right: true, cause_group: null, cause_family: null }] : (Array.isArray(b.options) ? b.options : []).map((o: any) => ({ text: String(o?.text || '').trim().slice(0, 200), is_right: !!o?.is_right, cause_group: o?.cause_group || null, cause_family: o?.cause_family || null })).filter((o: any) => o.text);
+		if (mode !== 'full' && (options.length < 2 || options.length > 6)) return { error: 'Cần từ 2 đến 6 đáp án' };
 		if (options.filter((o: any) => o.is_right).length !== 1) return { error: 'Cần đúng một đáp án đúng' };
 		if (new Set(options.map((o: any) => o.text.toLowerCase())).size !== options.length) return { error: 'Có hai đáp án giống nhau' };
 		const level = Number(b.level) === 2 ? 2 : 1;
@@ -262,7 +267,7 @@ export function registerAdminDiagRoutes(router: any, context: any) {
 		const words = String(line.text).trim().split(/\s+/).filter(Boolean).length;
 		const auto = line.end_ms > line.start_ms ? Math.round(Math.min(400, Math.max(40, (words * 60000) / (line.end_ms - line.start_ms)))) : null;
 		const l9 = Number(b.level9);
-		return { value: { part, mode: b.mode === 'type' ? 'type' : 'choice', line_id: line.id, il_sentence_id: null, wpm: Number.isFinite(Number(b.wpm)) && Number(b.wpm) > 0 ? Math.round(Number(b.wpm)) : auto,
+		return { value: { part, mode, line_id: line.id, il_sentence_id: null, wpm: Number.isFinite(Number(b.wpm)) && Number(b.wpm) > 0 ? Math.round(Number(b.wpm)) : auto,
 			accent: ['us', 'uk'].includes(String(b.accent)) ? String(b.accent) : null, level9: Number.isInteger(l9) && l9 >= 1 && l9 <= 9 ? l9 : null,
 			target_text: target, group_code: b.group_code || null, family_code: b.family_code || null, skill_slug: b.skill_slug || null, level, weight: level === 2 ? 1.5 : 1, status: b.status === 'draft' ? 'draft' : 'published' }, options };
 	};

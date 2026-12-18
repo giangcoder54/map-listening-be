@@ -15,7 +15,6 @@
  *   PUT    /admin/test-questions/:id/cover     { cover } hide the picture while it plays (answer shown on screen)
  *   DELETE /admin/test-questions/:id           delete one nobody has met (409 otherwise: reject it instead)
  *
- *   GET    /admin/reports/count                how many reports wait in each box (the red number in the admin menu)
  *   GET    /admin/level-issues                 problems learners reported in daily sessions ?status=new|done
  *   GET    /admin/level-issues/:id             preview range, answer lines and link to the source editor
  *   PUT    /admin/level-issues/:id             { status, resolution? } or { hidden } (report stays open)
@@ -25,7 +24,7 @@ import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { sizeOf, stockOf } from '../lib/level/levelTest';
 import { optionWarnings } from '../lib/optionCheck';
-import { answerLines, proofLines, type Proof } from '../lib/answerLines';
+import { answerLines, proofLines, type Proof, wordLines } from '../lib/answerLines';
 import { questionsOf } from '../lib/level/levelQuestions';
 import { reviewItem } from '../lib/level/itemReview';
 import { adjustmentPlan, applyAdjustment, decidePass } from '../lib/level/adjust';
@@ -45,7 +44,7 @@ const formatOf = (family: string, q: { prompt: string; options: string }) =>
 	family.startsWith('M') ? 'F4' : q.prompt.includes('___') && JSON.parse(q.options).length === 2 ? 'F8' : 'F2';
 const list = (v: any): any[] => (Array.isArray(v) ? v : typeof v === 'string' ? JSON.parse(v) : []);
 
-async function issueSource(db: any, issue: { item_id: string; source: string | null }, item?: { source: string; source_id: string }) {
+export async function issueSource(db: any, issue: { item_id: string; source: string | null }, item?: { source: string; source_id: string }) {
 	if (!item) {
 		if (issue.source !== 'word') return null;
 		const o = await db('lex_occurrences').where('id', issue.item_id).first('entry_id');
@@ -99,42 +98,6 @@ export function registerAdminTestRoutes(router: any, context: any) {
 			.where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
 		return res.json({ success: true, data: { items } });
 	}));
-	/** How many reports wait, for the red number in the admin menu: three cheap counts, no rows. */
-	router.get('/admin/reports/count', staff(async (_req, res) => {
-		const row = (await database.raw(`SELECT
-			(SELECT count(*) FROM level_issues WHERE status = 'new')::int AS question,
-			(SELECT count(*) FROM il_issues WHERE status = 'new')::int AS intensive,
-			(SELECT count(*) FROM el_issues WHERE status = 'new')::int AS extensive`)).rows[0];
-		return res.json({ success: true, data: { question: row.question, intensive: row.intensive, extensive: row.extensive, total: row.question + row.intensive + row.extensive } });
-	}));
-	/** One list over the three report boxes (level_issues by the screen reported from, il_issues, el_issues), newest first, with how many
-	 *  of each wait. Read only: handling a report stays in its own detail screen. ?status=new|done &box=all|daily|bank|sense|review|test|intensive|extensive */
-	router.get('/admin/reports', staff(async (req, res) => {
-		const status = req.query?.status === 'done' ? 'done' : 'new';
-		const box = String(req.query?.box || 'all');
-		const channel = "coalesce(i.delivery->>'channel', 'daily')";
-		const [counts, level, il, el] = await Promise.all([
-			database.raw(`SELECT c AS box, sum(n)::int AS n FROM (
-					SELECT coalesce(delivery->>'channel', 'daily') AS c, count(*) AS n FROM level_issues WHERE status = ? GROUP BY 1
-					UNION ALL SELECT 'intensive', count(*) FROM il_issues WHERE status = ?
-					UNION ALL SELECT 'extensive', count(*) FROM el_issues WHERE status = ?) x GROUP BY c`, [status, status, status]),
-			['intensive', 'extensive'].includes(box) ? [] : database('level_issues as i').leftJoin('directus_users as u', 'u.id', 'i.user_id')
-				.where('i.status', status).modify((q: any) => { if (box !== 'all') q.whereRaw(`${channel} = ?`, [box]); })
-				.select('i.id', 'i.issue', 'i.comment', 'i.source', 'i.question as what', 'i.date_created', 'u.email', database.raw(`${channel} AS channel`))
-				.orderBy('i.date_created', 'desc').limit(200),
-			box === 'all' || box === 'intensive' ? database('il_issues as i').join('il_lessons as l', 'l.id', 'i.lesson_id').leftJoin('directus_users as u', 'u.id', 'i.user_id')
-				.where('i.status', status).select('i.id', 'i.issue', 'i.comment', 'i.sentence_n', 'l.title as lesson', 'i.date_created', 'u.email').orderBy('i.date_created', 'desc').limit(200) : [],
-			box === 'all' || box === 'extensive' ? database('el_issues as i').join('el_lessons as l', 'l.id', 'i.lesson_id').leftJoin('directus_users as u', 'u.id', 'i.user_id')
-				.where('i.status', status).select('i.id', 'i.issue', 'i.comment', 'i.delivery', 'l.title as lesson', 'i.date_created', 'u.email').orderBy('i.date_created', 'desc').limit(200) : [],
-		]);
-		const items = [
-			...level.map((r: any) => ({ key: `question:${r.id}`, id: r.id, box: 'question', channel: r.channel, issue: r.issue, comment: r.comment, source: r.source, what: r.what, email: r.email, date_created: r.date_created })),
-			...il.map((r: any) => ({ key: `intensive:${r.id}`, id: r.id, box: 'intensive', channel: 'intensive', issue: r.issue, comment: r.comment, lesson: r.lesson, sentence_n: r.sentence_n, email: r.email, date_created: r.date_created })),
-			...el.map((r: any) => ({ key: `extensive:${r.id}`, id: r.id, box: 'extensive', channel: 'extensive', issue: r.issue, comment: r.comment, lesson: r.lesson, what: r.delivery?.question?.prompt ?? null, email: r.email, date_created: r.date_created })),
-		].sort((x, y) => +new Date(y.date_created) - +new Date(x.date_created)).slice(0, 200);
-		return res.json({ success: true, data: { items, counts: Object.fromEntries(counts.rows.map((r: any) => [r.box, Number(r.n)])) } });
-	}));
-
 	router.get('/admin/level-issues/:id', staff(async (req, res) => {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return missing(res);
@@ -146,7 +109,7 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		const bankRevisions = new Map<string, BankRevisionRef>();
 		const sameSource = !delivery?.source || (delivery.source.type === item?.source && delivery.source.id === item?.source_id);
 		const q = !fromBank && sameSource ? (await questionsOf(database, [issue.item_id], delivery?.lang ?? BASE, bankRevisions)).get(issue.item_id) : null;
-		const video = issue.video_id ? await database('source_videos').where('youtube_video_id', issue.video_id).first('title') : null;
+		const video = issue.video_id ? await database('source_videos').where('youtube_video_id', issue.video_id).first('id', 'title') : null;
 		const current = q?.video_id && q.video_id === issue.video_id ? q : null;
 		const reportedEnd = issue.end_ms > issue.start_ms ? Number(issue.end_ms) : null;
 		const currentEnd = current && Math.round(current.start) === issue.start_ms && current.end > issue.start_ms ? Number(current.end) : null;
@@ -177,7 +140,38 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		const changed = currentQuestion && (!isDeepStrictEqual(currentQuestion.bank_revision, delivery?.bank_revision)
 			|| !isDeepStrictEqual(currentQuestion.options, delivery?.options)
 			|| currentQuestion.question !== issue.question || currentQuestion.answer !== issue.answer);
+		// Where this question lives, in words, so staff know which screen owns it
+		const where: string[] = [];
+		let word: { id: string; lemma: string; level: string | null } | null = null;
+		const lessonTitle = async (table: string, lessonId: string) => (await database(table).where('id', lessonId).first('title'))?.title as string | undefined;
+		if (issue.source === 'word') {
+			const o = await database('lex_occurrences as o').join('lex_entries as e', 'e.id', 'o.entry_id').where('o.id', issue.item_id).first('e.id as entry_id', 'e.cefr', 'e.lemma', 'o.owner_type', 'o.owner_id');
+			if (o) {
+				word = { id: o.entry_id, lemma: o.lemma, level: o.cefr ?? null };
+				where.push(`Từ vựng “${o.lemma}”`);
+				const t = o.owner_type === 'el_lesson' ? await lessonTitle('el_lessons', o.owner_id) : null;
+				if (t) where.push(`Bài Extensive “${t}”`);
+			}
+		} else {
+			const at = delivery?.source ? { source: delivery.source.type, source_id: delivery.source.id } : item;
+			if (at?.source === 'el_question') { const l = await database('el_questions').where('id', at.source_id).first('lesson_id'); const t = l ? await lessonTitle('el_lessons', l.lesson_id) : null; where.push(t ? `Bài Extensive “${t}”, một câu hỏi của bài` : 'Câu hỏi Extensive'); }
+			else if (at?.source === 'il_gist') { const t = await lessonTitle('il_lessons', at.source_id); where.push(t ? `Bài Intensive “${t}”, câu ý chính` : 'Câu ý chính Intensive'); }
+			else if (at?.source === 'il_trap') { const l = await database('il_sentences').where('id', at.source_id).first('lesson_id'); const t = l ? await lessonTitle('il_lessons', l.lesson_id) : null; where.push(t ? `Bài Intensive “${t}”, câu có bẫy` : 'Câu bẫy Intensive'); }
+			else if (at?.source === 'test_question') where.push('Ngân hàng câu thi tuần');
+			else if (at?.source === 'clip') { const c = await database('listening_clips as c').join('listening_lessons as l', 'l.id', 'c.lesson_id').where('c.id', at.source_id).first('l.title', 'l.kind'); if (c) where.push(`${c.kind === 'bank' ? 'Kho bài tập' : 'Bài học'} “${c.title}”`); }
+		}
+		// The subtitle lines as they read now, to compare with the ones the learner saw
+		let linesNow: Proof[] | null = null;
+		if (delivery?.lines?.length && current) {
+			const said = await answerLines(database, [current], BASE);
+			linesNow = current.word ? wordLines(current) : (await proofLines(database, [current], said, BASE)).get(current.id) ?? said.get(current.id)?.lines ?? [];
+			linesNow = linesNow.filter((l) => l.end > issue.start_ms && l.start < (end ?? 0));
+		}
+		const key = (ls: Proof[]) => JSON.stringify(ls.map((l) => [l.text, l.tr, l.start, l.end]));
 		return res.json({ success: true, data: {
+			where, word, video_id_db: video?.id ?? null,
+			lines_now: linesNow, lines_changed: linesNow && delivery?.lines ? key(linesNow) !== key(delivery.lines) : null,
+			question_unchanged: !!currentQuestion && !changed,
 			title: video?.title ?? null, link, end_ms: end, range: reportedEnd ? 'reported' : currentEnd ? 'current' : 'approximate',
 			lines, line_id: lines.length === 1 ? lines[0]?.line_id ?? null : null,
 			delivery: delivery && delivery.pinned !== false ? {
@@ -262,6 +256,7 @@ export function registerAdminTestRoutes(router: any, context: any) {
 			// the same questions stockOf() counts for that Level's test
 			if (forLevel) qb.whereIn('i.family', database('level_skills').where('level', forLevel).select('family')).whereBetween('i.level', [forLevel, Math.min(9, forLevel + 2)]);
 			const q = String(req.query.q || '').trim();
+			if (/^[\w-]{6,20}$/.test(String(req.query.video ?? ''))) qb.where('sv.youtube_video_id', String(req.query.video));
 			if (q) qb.where((w: any) => w.whereILike('q.prompt', `%${q}%`).orWhereILike('q.heard', `%${q}%`).orWhereILike('q.batch', `%${q}%`).orWhereILike('sv.title', `%${q}%`));
 		};
 		const total = Number((await joined().modify(where).count('* as n').first())?.n) || 0;

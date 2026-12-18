@@ -34,6 +34,7 @@ import { interestOf, rankAll, topicsParam, nearestLevelFirst } from '../lib/reco
 import { elGoes, sharedCards } from '../lib/lessonCards';
 import { applyEvidence } from '../lib/evidence';
 import { recordAnswers } from '../lib/level/ability';
+import { QUESTION_ISSUES } from '../lib/issueDelivery';
 import { namedMoves } from '../lib/level/levelQuestions';
 
 const KEY_RE = /^[a-z0-9]{8}$/;
@@ -568,7 +569,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const l = await findLesson(String(req.params.key));
 		if (!l) return res.status(404).json({ success: false, message: 'Lesson not found' });
 		const issue = String(req.body?.issue || '');
-		if (!['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'].includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
+		if (!QUESTION_ISSUES.includes(issue)) return res.status(422).json({ success: false, message: 'Invalid issue' });
 		const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 2000) || null : null;
 		// What the learner was given: read from the attempt's pinned version (own attempt of this lesson only), never from the client
 		let delivery: Record<string, unknown> | null = null;

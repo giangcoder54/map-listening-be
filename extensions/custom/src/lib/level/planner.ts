@@ -20,6 +20,7 @@ import { bForChoice, pOf, sampleKey, targetOf, weightOf } from './fit';
 import { pickFixes } from './fixes';
 import { causeRules, soundFromCauses } from './causes';
 import { reachOf, reachWeight, type Reach } from './reach';
+import { dictationStep, pickDictation, type Whole } from './dictation';
 import { HOLD_ITEMS, HOLD_STEPS, holdStep, needsHold, pickHold, type Cut } from './hold';
 
 type Db = any;
@@ -50,7 +51,8 @@ export async function sweepSessions(db: Db, userId: string) {
 
 /** Main format of sessions 1-4: clip quiz, dictation, topic video, form / change of mind / map */
 const MAIN = [['F2', 'F3'], ['F1'], ['F4'], ['F5', 'F10']];
-const MAIN_SOURCE: Record<string, string[]> = { F1: ['il_trap'], F2: ['clip', 'test_question'], F3: ['clip'], F4: ['el_question'], F5: ['el_question'] };
+/** F1 has its own choice (lib/level/dictation.ts) */
+const MAIN_SOURCE: Record<string, string[]> = { F2: ['clip', 'test_question'], F3: ['clip'], F4: ['el_question'], F5: ['el_question'] };
 
 export { PLAYABLE } from './playable';
 import { PLAYABLE } from './playable';
@@ -278,7 +280,8 @@ async function pickMain(db: Db, userId: string, level: number, families: string[
 async function lastShares(db: Db, userId: string): Promise<(number | null)[]> {
 	const last = await db('plan_sessions').where({ user_id: userId, status: 'finished' }).orderBy('finished_at', 'desc').limit(2).select('stages');
 	return last.map((s: any) => {
-		const stages = (s.stages || []).filter((x: any) => x.total > 0);
+		// typing whole sentences is harder than the rest: it must not make the other stages easier
+		const stages = (s.stages || []).filter((x: any) => x.total > 0 && !x.whole);
 		const total = stages.reduce((a: number, x: any) => a + x.total, 0);
 		return total ? stages.reduce((a: number, x: any) => a + (x.right || 0), 0) / total : null;
 	});
@@ -303,7 +306,7 @@ export type Stage = {
 	/** by item id */
 	/** found: a meaning question missed at first, the replay step the learner then got it at (1 the answer's sentence,
 	 *  2 with its English, 3 shown the answer). It says where the miss was; the first pick alone counts for the skill */
-	answers?: Record<string, { option: string; right: boolean; listens: number; slow?: boolean; found?: 1 | 2 | 3 }>
+	answers?: Record<string, { option: string; right: boolean; listens: number; slow?: boolean; found?: 1 | 2 | 3; /** a whole sentence: the share of its words right */ share?: number }>
 	done_at?: string; right?: number; total?: number
 	/** a session bought with Kim cương: over the daily number, and it pays nothing back */
 	extra?: boolean
@@ -316,6 +319,9 @@ export type Stage = {
 	/** "I forget the last sentence" practice (lib/level/hold.ts): the stretch played of these items, and its step */
 	cut?: Record<string, Cut>
 	hold?: number
+	/** The typing stage (lib/level/dictation.ts): its step, and which questions are whole sentences or runs */
+	step?: number
+	whole?: Record<string, Whole>
 };
 export type SessionPlan =
 	| { state: 'needs_test' }
@@ -461,6 +467,14 @@ export async function planSession(db: Db, userId: string, opts: { extra?: boolea
 		// each weekday has its own format; one more session takes the next in line
 		const turn = formats.length ? (opts.extra ? n - 1 : dayIndex(day)) % formats.length : 0;
 		for (const format of new Set([...formats.slice(turn), ...formats.slice(0, turn), ...MAIN.flat()])) {
+			if (format === 'F1') {
+				const typing = await pickDictation(trx, userId, level, families, size.main, await dictationStep(trx, userId, level, rules), (c) => taken.add(c), rules, fit);
+				if (!typing) continue;
+				// the chance was worked out for the gap, not for the whole sentence
+				for (const id of Object.keys(typing.whole)) delete fit.p[id];
+				stages.push({ key: 'main', format, items: typing.items, step: typing.step, ...(Object.keys(typing.whole).length ? { whole: typing.whole } : {}) });
+				break;
+			}
 			const main = await pickMain(trx, userId, level, families, format, size.main, taken, rules, fit);
 			if (main.length) { stages.push({ key: 'main', format, items: main }); break; }
 		}

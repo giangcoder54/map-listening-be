@@ -21,7 +21,7 @@ const playable = (db: Db) => db('lex_occurrences as o')
 
 export async function dueSenseReviews(db: Db, userId: string) {
 	const candidates = playable(db).whereRaw('o.sense_id = learner_sense_reviews.sense_id').select(db.raw('1'));
-	return db('learner_sense_reviews').where({ user_id: userId }).where('due_at', '<=', db.fn.now())
+	return db('learner_sense_reviews').where({ user_id: userId }).whereNull('suspended_at').where('due_at', '<=', db.fn.now())
 		.select('sense_id', 'due_at', 'listening_status', db.raw('EXISTS (?) AS has_audio', [candidates]))
 		.orderBy('has_audio', 'desc').orderBy('due_at').orderBy('sense_id').limit(30);
 }

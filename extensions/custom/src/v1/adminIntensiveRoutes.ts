@@ -9,6 +9,7 @@
  *   PUT    /admin/intensive/:id/gist         { prompt, options[3], answer, explain?, sentences[] } the gist question and the sentences (n) that hold its answer
  *   PUT    /admin/intensive/:id/sentences/:sid   { text?, start_ms?, end_ms?, traps?, key_words? } fix one sentence (traps = the words to watch: [{ text, kind, real?, note?, skill? }])
  *   PUT    /admin/intensive/:id/info     { title, intro?, explore?, focus?, topic?, note?, is_premium? (admins) } the passage's own text
+ *   PUT    /admin/intensive/:id/sentences/:sid/dictate   { alone: true|false|null, run: 0|2|3 } may the daily session ask to type it whole, alone or with the next ones
  *   POST   /admin/intensive/:id/sentences    { after, text, start_ms, end_ms, part? } a sentence after sentence `after` (0 = first)
  *   GET    /admin/intensive/:id/translations?lang=   every learner text of the passage with its base text and `lang`'s
  *   PUT    /admin/intensive/:id/translations  { lang, items: { key: text } } empty text = back to the base
@@ -539,6 +540,29 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (patch.key_words?.length) pickClips();
 		const row = await database('il_sentences_v').where('id', sid).first();
 		return res.json({ success: true, data: { ...row, sub: row.sub_any, used_in: (saved?.used_in || []).filter((u: any) => !(u.kind === 'intensive' && u.id === id)), warnings: lineWarnings(row.text, row.start_ms, row.end_ms) } });
+	}));
+
+	/** May this sentence be typed whole in the daily session: alone (true / false / null = not read yet), and how many in a row from it (0, 2, 3) */
+	router.put('/admin/intensive/:id/sentences/:sid/dictate', staff(async (req, res) => {
+		const id = String(req.params.id);
+		const sid = String(req.params.sid);
+		if (!UUID_RE.test(id) || !UUID_RE.test(sid)) return res.status(400).json({ success: false, message: 'Bad id' });
+		const alone = req.body?.alone === true ? true : req.body?.alone === false ? false : null;
+		const run = Number(req.body?.run) || 0;
+		if (![0, 2, 3].includes(run)) return res.status(422).json({ success: false, message: 'Chép liền 2 hoặc 3 câu' });
+		const s = await database('il_sentences_v').where({ id: sid, lesson_id: id }).first('n', 'text', 'start_ms', 'end_ms');
+		if (!s) return res.status(404).json({ success: false, message: 'Not found' });
+		const size = tokens(s.text).length;
+		if (alone && (size < 4 || size > 16)) return res.status(422).json({ success: false, message: `Câu có ${size} từ. Chép cả câu cần 4 đến 16 từ` });
+		if (run) {
+			const next = await database('il_sentences_v').where('lesson_id', id).whereBetween('n', [s.n, s.n + run - 1]).orderBy('n').select('text', 'start_ms', 'end_ms');
+			const total = next.reduce((n: number, x: any) => n + tokens(x.text).length, 0);
+			if (next.length < run) return res.status(422).json({ success: false, message: 'Không đủ câu phía sau' });
+			if (total > 32 || next[next.length - 1].end_ms - s.start_ms > 16_000) return res.status(422).json({ success: false, message: `Đoạn quá dài (${total} từ). Tối đa 32 từ và 16 giây` });
+			if (next.some((x: any, k: number) => k && x.start_ms - next[k - 1].end_ms > 1500)) return res.status(422).json({ success: false, message: 'Có khoảng nghỉ hơn 1,5 giây giữa các câu' });
+		}
+		await database('il_sentences').where('id', sid).update({ dictate_alone: alone, dictate_run: run });
+		return res.json({ success: true });
 	}));
 
 	router.delete('/admin/intensive/:id', staff(async (req, res) => {

@@ -50,6 +50,9 @@ export type LevelRules = {
 	 *  passages needed, sessions a speed step is held, and the weight of a question over / at the top of an opened step */
 	reach_on: number; reach_up: number; reach_down: number; reach_min_answers: number; reach_min_passages: number
 	reach_hold_speed: number; reach_over_weight: number; reach_top_boost: number
+	/** Whole sentences in the typing stage (lib/level/dictation.ts): on/off (off = gaps only), and the share of the words
+	 *  right that moves it a step up / down */
+	dictation_on: number; dictation_up: number; dictation_down: number
 };
 export const DEFAULT_LEVEL_RULES: LevelRules = {
 	k0: 0.4, k_decay: 0.05, k_test: 1.5, b_step: 0.02,
@@ -66,6 +69,7 @@ export const DEFAULT_LEVEL_RULES: LevelRules = {
 	fit_item_on: 1, fit_item_k0: 0.3, fit_item_half: 10, fit_item_trust: 10, fit_item_cap: 1,
 	reach_on: 1, reach_up: 0.8, reach_down: 0.6, reach_min_answers: 20, reach_min_passages: 4,
 	reach_hold_speed: 3, reach_over_weight: 0.05, reach_top_boost: 1.5,
+	dictation_on: 1, dictation_up: 0.85, dictation_down: 0.5,
 };
 export const levelRulesOf = (raw: unknown): LevelRules => {
 	let o: any = raw;

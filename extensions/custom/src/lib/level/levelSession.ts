@@ -4,6 +4,7 @@
  * Practice is graded in the browser, and checked again here before it moves the learner's skills.
  */
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { familiesOfLevel, loadLevelRules, recordAnswers, skillsOf } from './ability';
 import { updateReach } from './reach';
 import { declareKnownSense } from '../senseReview';
@@ -14,7 +15,8 @@ import { freeBeta } from '../growth/growthConfig';
 import { vnDay } from '../days';
 import { dayKind, focusOf, isPaid, planSession, sweepSessions, weekStartOf, type Stage } from './planner';
 import { LevelError, familyNames, questionsOf, type Question } from './levelQuestions';
-import { answerLines, proofLines } from '../answerLines';
+import { creditOf, gradeWhole, wholeQuestions, type Spot } from './dictation';
+import { answerLines, proofLines, wordLines } from '../answerLines';
 import { saveFound } from './causes';
 import { mistakeRows } from './mistakes';
 import { buyOffer, closeExpired, placementOffer, testState, windowTimes } from './levelTest';
@@ -172,6 +174,8 @@ type SessionEntry = {
 	bank_revision?: BankRevisionRef;
 	said?: MapValue<Awaited<ReturnType<typeof answerLines>>>;
 	proof?: MapValue<Awaited<ReturnType<typeof proofLines>>>;
+	/** a whole sentence: the traps it asks, and where they are in it (never sent to the page) */
+	spots?: Spot[];
 };
 type SessionContent = { lang: string; entries: Record<string, SessionEntry> };
 
@@ -188,7 +192,8 @@ async function contentOf(db: Db, id: string): Promise<SessionContent | null> {
 	return rows[0]?.content ?? null;
 }
 
-async function pinSessionContent(trx: Db, sessionId: string, issued: SessionContent) {
+/** Indexed questions are kept once per version and shared by every session; the rest is kept in the session */
+function splitEntries(issued: Pick<SessionContent, 'entries'>) {
 	const entries: SessionContent['entries'] = {};
 	const versions = [];
 	for (const itemId of Object.keys(issued.entries).sort()) {
@@ -200,6 +205,11 @@ async function pinSessionContent(trx: Db, sessionId: string, issued: SessionCont
 		const content = JSON.stringify(entry);
 		versions.push({ item_id: itemId, version_hash: createHash('sha256').update(content).digest('hex'), content });
 	}
+	return { entries, versions };
+}
+
+async function pinSessionContent(trx: Db, sessionId: string, issued: SessionContent) {
+	const { entries, versions } = splitEntries(issued);
 	await trx('plan_session_content').insert({ session_id: sessionId, content: JSON.stringify({ lang: issued.lang, entries }) });
 	if (!versions.length) return;
 	await trx('question_delivery_versions').insert(versions).onConflict(['item_id', 'version_hash']).ignore();
@@ -217,16 +227,89 @@ async function sessionContent(db: Db, stages: Stage[], lang: string): Promise<Se
 		const question = questions.get(id);
 		if (question) Object.assign(question, cut);
 	}
-	const said = await answerLines(db, [...questions.values()], lang);
+	const typed = await wholeQuestions(db, Object.assign({}, ...stages.map((s) => s.whole ?? {})), questions, lang);
+	for (const [id, x] of typed) questions.set(id, x.question);
+	const said = await answerLines(db, [...questions.values()].filter((q) => !typed.has(q.id)), lang);
 	const proof = await proofLines(db, [...questions.values()], said, lang);
 	const sources = new Map<string, { type: string; id: string }>(index.map((item: any) => [item.id, { type: item.source, id: item.source_id }]));
 	return {
 		lang, entries: Object.fromEntries([...questions].map(([id, question]) => [id, {
-			question, indexed: sources.has(id), source: sources.get(id), bank_revision: bankRevisions.get(id), said: said.get(id), proof: proof.get(id),
+			question, indexed: sources.has(id), source: sources.get(id), bank_revision: bankRevisions.get(id), said: said.get(id), proof: typed.get(id)?.proof ?? proof.get(id),
+			...(typed.has(id) ? { spots: typed.get(id)!.spots } : {}),
 		}])),
 	};
 }
 
+/** What a question takes from the transcript. Its prompt, options and answer are never touched */
+const LINE_FIELDS = ['line', 'line_tr', 'before', 'lead_in'] as const;
+const WORD_FIELDS = [...LINE_FIELDS, 'start', 'end', 'heard_as', 'explain'] as const;
+
+/**
+ * A question after its sentence was corrected; null = it stays as issued. What is typed is the transcript itself, so a
+ * typed question is taken whole, unless it was answered and the words to type are no longer the same: its mark stands.
+ */
+export function withNewLines(old: SessionEntry, fresh: SessionEntry | undefined, answered: boolean): SessionEntry | null {
+	if (!fresh || !!old.question.typed !== !!fresh.question.typed) return null;
+	const { question } = fresh;
+	let next: SessionEntry;
+	if (question.typed) {
+		if (answered && (question.typed.answer !== old.question.typed!.answer || !isDeepStrictEqual(fresh.spots, old.spots))) return null;
+		next = { ...fresh, indexed: old.indexed, source: old.source, bank_revision: old.bank_revision };
+	} else {
+		const fields = question.word ? WORD_FIELDS : LINE_FIELDS;
+		const changed = Object.fromEntries(fields.filter((f) => question[f] !== undefined).map((f) => [f, question[f]]));
+		next = { ...old, question: { ...old.question, ...changed }, said: fresh.said ?? old.said, proof: fresh.proof ?? old.proof };
+	}
+	next = JSON.parse(JSON.stringify(next));
+	return isDeepStrictEqual(next, old) ? null : next;
+}
+
+/**
+ * A transcript (or its translation) corrected after the session was issued reaches the learner the next time the page
+ * loads. Everything else of the session stays as issued. The caller holds the session's lock.
+ */
+async function refreshLines(trx: Db, session: any, stages: Stage[], issued: SessionContent): Promise<SessionContent> {
+	const ids = stages.flatMap((s) => s.items).filter((id) => issued.entries[id]?.question.video_id);
+	if (!ids.length) return issued;
+	// a minute of margin: a save under way while the session was issued
+	const since = new Date(new Date(session.start_state?.at ?? session.date_created).getTime() - 60_000);
+	const edited: { video: string; start: number; end: number }[] = (await trx.raw(`
+		SELECT sv.youtube_video_id AS video, vl.start_ms AS start, vl.end_ms AS end
+		FROM source_videos sv JOIN video_lines vl ON vl.source_video_id = sv.id
+		LEFT JOIN video_line_translations t ON t.line_id = vl.id AND t.languages_code = ?
+		WHERE sv.youtube_video_id = ANY(?::text[])
+			AND greatest(vl.date_created, vl.date_updated, t.date_created, t.date_updated) > ?`,
+		[issued.lang, [...new Set(ids.map((id) => issued.entries[id]!.question.video_id))], since])).rows;
+	const touched = new Set(ids.filter((id) => {
+		const q = issued.entries[id]!.question;
+		const from = Math.min(q.start, q.before?.start ?? q.start, q.lead_in?.start ?? q.start);
+		return edited.some((l) => l.video === q.video_id && l.start < q.end && l.end > from);
+	}));
+	if (!touched.size) return issued;
+	const only = stages.map((s) => ({
+		...s, items: s.items.filter((id) => touched.has(id)),
+		...(s.whole ? { whole: Object.fromEntries(Object.entries(s.whole).filter(([id]) => touched.has(id))) } : {}),
+	}));
+	const fresh = await sessionContent(trx, only, issued.lang);
+	const changed: SessionContent['entries'] = {};
+	for (const s of only) for (const id of s.items) {
+		const next = withNewLines(issued.entries[id]!, fresh.entries[id], !!s.answers?.[id]);
+		if (next) changed[id] = next;
+	}
+	if (!Object.keys(changed).length) return issued;
+	const { entries, versions } = splitEntries({ entries: changed });
+	if (Object.keys(entries).length) {
+		await trx('plan_session_content').where('session_id', session.id).update({
+			content: trx.raw("jsonb_set(content, '{entries}', content->'entries' || ?::jsonb)", [JSON.stringify(entries)]),
+		});
+	}
+	if (versions.length) {
+		await trx('question_delivery_versions').insert(versions).onConflict(['item_id', 'version_hash']).ignore();
+		await trx('plan_session_question_versions').insert(versions.map(({ item_id, version_hash }) => ({ session_id: session.id, item_id, version_hash })))
+			.onConflict(['session_id', 'item_id']).merge(['version_hash']);
+	}
+	return { ...issued, entries: { ...issued.entries, ...changed } };
+}
 
 export async function getSession(db: Db, userId: string, id: string, lang: string) {
 	const { session, issued } = await db.transaction(async (trx: Db) => {
@@ -240,7 +323,7 @@ export async function getSession(db: Db, userId: string, id: string, lang: strin
 				await pinSessionContent(trx, id, issued);
 			}
 			await trx('plan_sessions').where('id', id).update({ start_state: JSON.stringify(await stateNow(trx, userId, focusIn(stages, week))) });
-		}
+		} else if (issued && session.status === 'active') issued = await refreshLines(trx, session, stagesOf(session), issued);
 		return { session, issued };
 	});
 	const stages = stagesOf(session);
@@ -285,7 +368,9 @@ export async function reportQuestion(db: Db, userId: string, id: string, body: {
 			: item ? { type: item.source, id: item.source_id } : null),
 		options: entry.question.options, answer_id: entry.question.answer_id,
 		submitted_option_id: stage.answers?.[itemId]?.option ?? null,
-		lines: entry.proof ?? entry.said?.lines ?? [],
+		// a word's sentence is copied too: the session itself follows later corrections (refreshLines)
+		lines: entry.question.word ? wordLines(entry.question) : entry.proof ?? entry.said?.lines ?? [],
+		...(issue === 'wrong_explanation' ? { explain: entry.question.explain ?? null } : {}),
 	} : null;
 	const answer = q?.typed?.answer ?? q?.options?.find((o: any) => o.id === q.answer_id)?.text ?? '';
 	await db('level_issues').insert({
@@ -293,7 +378,7 @@ export async function reportQuestion(db: Db, userId: string, id: string, body: {
 		comment: String(body.comment || '').trim().slice(0, 2000) || null,
 		typed: String(body.typed || '').trim().slice(0, 300) || null,
 		source: delivery?.source?.type ?? item?.source ?? (q?.word ? 'word' : null),
-		question: String(q?.word || q?.prompt || (q?.typed ? `${q.typed.before}___${q.typed.after}` : '')).slice(0, 1000),
+		question: String(q?.word || q?.prompt || (q?.typed?.whole ? (q.typed.whole === 'run' ? 'Chép cả đoạn' : 'Chép cả câu') : q?.typed ? `${q.typed.before}___${q.typed.after}` : '')).slice(0, 1000),
 		answer: String(answer).slice(0, 500),
 		video_id: String(q?.video_id || ''), start_ms: Math.round(Number(range?.start) || 0),
 		end_ms: q?.video_id && Number(range?.end) > Number(range?.start) ? Math.round(Number(range.end)) : null,
@@ -336,7 +421,7 @@ const typedRight = (answer: string, typed: string) => { const d = diffWords(answ
 export async function saveAnswer(db: Db, userId: string, id: string, body: { question_id?: unknown; option_id?: unknown; typed?: unknown; listens?: unknown; slow?: unknown; found?: unknown }) {
 	const itemId = String(body.question_id || '');
 	const option = String(body.option_id || '').slice(0, 20);
-	const typed = String(body.typed || '').slice(0, 120);
+	const typed = String(body.typed || '').slice(0, 400);
 	await db.transaction(async (trx: Db) => {
 		const session = await own(trx, userId, id, true);
 		if (session.status !== 'active') throw new LevelError(409, 'SESSION_CLOSED');
@@ -360,15 +445,25 @@ export async function saveAnswer(db: Db, userId: string, id: string, body: { que
 		const question = issued ? entry?.question : (await questionsOf(trx, [itemId], 'vi-VN')).get(itemId);
 		const item = await trx('learn_items').where('id', itemId).first('source', 'source_id', 'source_key');
 		if (!question || (!item && !question.word && !entry?.indexed)) throw new LevelError(404, 'QUESTION_GONE');
-		const right = question.typed ? typedRight(question.typed.answer, typed) : option === question.answer_id;
+		const whole = question.typed?.whole ? gradeWhole(question.typed.answer, typed, entry?.spots ?? []) : null;
+		const right = whole ? whole.right : question.typed ? typedRight(question.typed.answer, typed) : option === question.answer_id;
 		const listens = Math.max(1, Math.min(20, Math.round(Number(body.listens) || 1)));
 		// played at 0.75x before answering: heard with help, so it moves no skill and settles no miss (lib/level/ability.ts)
 		const slow = body.slow === true;
-		stage.answers = { ...stage.answers, [itemId]: { option: question.typed ? typed : option, right, listens, ...(slow ? { slow } : {}) } };
+		stage.answers = { ...stage.answers, [itemId]: { option: question.typed ? typed : option, right, listens, ...(slow ? { slow } : {}), ...(whole ? { share: whole.share } : {}) } };
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
 		// A new word says nothing about the learner's ear: it only joins their word list, to be reviewed
 		if (!item) {
 			if (question.word) await keepWord(trx, userId, itemId, question.sense_id);
+			return;
+		}
+		// A whole sentence: each trap in it counts for its own skill, the other words for none (lib/level/dictation.ts)
+		if (whole) {
+			const traps = new Map<string, any>((await trx('learn_items').whereIn('id', whole.spots.map((s) => s.id)).select('id', 'source', 'source_id', 'source_key')).map((i: any) => [i.id, i]));
+			await recordAnswers(trx, userId, whole.spots.flatMap((s) => {
+				const i = traps.get(s.id);
+				return i ? [{ item: { source: i.source, sourceId: i.source_id, key: i.source_key }, right: s.right, assisted: slow }] : [];
+			}));
 			return;
 		}
 		// A shortened stretch (lib/level/hold.ts) is easier than the question's difficulty says: it moves no skill.
@@ -435,7 +530,9 @@ async function closeStages(trx: Db, userId: string, session: any) {
 		s.total = ids.length;
 		s.right = ids.filter((x) => s.answers![x]!.right).length;
 		changed = true;
-		if (ids.length && s.right * 100 >= ids.length * rules.gems_min_pct && !stages.some((x) => x.extra)) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_stage, dedupe: `level:${session.id}:stage:${i}` });
+		// a whole sentence pays by its words, not all or nothing
+		const credit = ids.reduce((n, x) => n + creditOf(s.answers![x]!), 0);
+		if (ids.length && credit * 100 >= ids.length * rules.gems_min_pct && !stages.some((x) => x.extra)) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_stage, dedupe: `level:${session.id}:stage:${i}` });
 	}
 	if (changed) {
 		await trx('plan_sessions').where('id', session.id).update({ stages: JSON.stringify(stages), position: stages.filter((s) => s.done_at).length, last_at: trx.fn.now() });
@@ -463,7 +560,7 @@ export async function finishSession(db: Db, userId: string, id: string, lang: st
 		const rules = await loadLevelRules(trx);
 		// Paid only for a session really worked: at least gems_min_pct of its answers right
 		const answered = stages.reduce((n, s) => n + (s.total ?? 0), 0);
-		const right = stages.reduce((n, s) => n + (s.right ?? 0), 0);
+		const right = stages.reduce((n, s) => n + (s.whole ? Object.values(s.answers ?? {}).reduce((m, a) => m + creditOf(a), 0) : s.right ?? 0), 0);
 		if (!stages.some((s) => s.extra) && answered > 0 && right * 100 >= answered * rules.gems_min_pct) await earnCoins(trx, userId, { reason: 'lesson', amount: rules.gems_session, dedupe: `level:${id}:done` });
 		await trx('plan_sessions').where('id', id).update({ status: 'finished', finished_at: trx.fn.now(), last_at: trx.fn.now() });
 		// faster or longer audio next time, or a step back (lib/level/reach.ts)

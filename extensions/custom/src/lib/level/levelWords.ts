@@ -334,7 +334,7 @@ export async function wordQuestions(db: Db, ids: string[], lang: string): Promis
 			line_mark: notes.find((x) => x.lang === lang)?.mark || null,
 			before: before ? { start: before.start, text: before.text, tr: subText(subs.get(before.id)?.text) } : null, options, answer_id: `o${at}`,
 			explain: [`${r.lemma}${r.ipa_us ? ` ${r.ipa_us}` : ''}: ${meaning}`, said.text && `“${said.text}”`, voiced && (own?.example_tr || (fallback ? null : r.example_tr))].filter(Boolean).join('\n'),
-			note: note?.note || null, pair: pairOf(note?.pair), usage: await withClips(db, note?.usage ?? [], said.text, lang), more, line: said.text || null, title: null,
+			line_id: voiced ? null : said.id ?? r.line_id ?? null, note: note?.note || null, pair: pairOf(note?.pair), usage: await withClips(db, note?.usage ?? [], said.text, lang), more, line: said.text || null, title: null,
 			heard_as: heardIn(said.text, [r.surface, r.lemma]),
 		});
 	}

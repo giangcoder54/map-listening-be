@@ -5,6 +5,21 @@
  */
 import { bare, diffWords, isRight, tokens } from '../ilGrade';
 
+/**
+ * A whole sentence typed (mode 'full'): `right` = the phrase the question is about was heard, which is all that speaks
+ * for a skill; `share` = the part of the sentence's words that are right, which is what it adds to the percent.
+ */
+export function typedWhole(sentence: string, target: string, typed: string | null | undefined): { right: boolean; share: number } {
+	const d = diffWords(sentence, String(typed || ''));
+	const all = tokens(sentence);
+	const want = tokens(target);
+	let from = -1;
+	for (let i = 0; want.length && from < 0 && i + want.length <= all.length; i++) if (want.every((w, k) => all[i + k] === w)) from = i;
+	const share = d.total ? d.right / d.total : 0;
+	const right = from < 0 ? isRight(d) : d.words.slice(from, from + want.length).every((w) => !!w.name || w.status === 'ok' || w.status === 'typo');
+	return { right: right && !!String(typed || '').trim(), share };
+}
+
 const EXPAND: [RegExp, string][] = [
 	[/\bgonna\b/g, 'going to'], [/\bwanna\b/g, 'want to'], [/\bgotta\b/g, 'got to'], [/\bkinda\b/g, 'kind of'], [/\bsorta\b/g, 'sort of'],
 	[/\blemme\b/g, 'let me'], [/\bgimme\b/g, 'give me'], [/\bdunno\b/g, "don't know"], [/\bgotcha\b/g, 'got you'], [/\blotta\b/g, 'lot of'],

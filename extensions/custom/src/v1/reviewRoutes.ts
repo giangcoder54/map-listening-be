@@ -4,7 +4,7 @@
  *   GET  /daily-review                    ?size=25&kinds=word  the learner's day (kinds: only these, e.g. the words a Level session reviews): cards due (words, sound patterns, pairs, spelling, sentences),
  *                                         each as one exercise; `prompt` = the popup is due (once a day), `compact` = three "later"s in a row
  *   GET  /daily-review/status             {total, minutes, prompt, compact, skips} without building a session: what the popup asks on every page load
- *   POST /daily-review/answer             { kind, id, choice?, token?, typed?, gotit?, listens?, slow?, ms? } -> right or not, what to learn from it
+ *   POST /daily-review/answer             { kind, id, choice?, token?, typed?, heard?, heard_token?, gotit?, listens?, slow?, ms? } -> right or not, what to learn from it
  *   POST /daily-review/suspend            { kind, id }   "known, don't ask again": the card leaves review, nothing is deleted
  *   POST /daily-review/prompted           { action: 'shown' | 'later' | 'started' }   the popup was shown / answered
  *   (the popup itself reads its question from GET /me/engagement `review`, no request of its own)
@@ -22,12 +22,13 @@ import { createHash } from 'node:crypto';
 import { wordKey } from '../lib/dict';
 import { diffWords, FUNCTION_WORDS, isRight, rankOf, reviewGrade, sameWord, schedule, cardColumns, tokens } from '../lib/intensive';
 import { UUID_RE, answerOf } from '../lib/lessons';
-import type { IssueDelivery } from '../lib/issueDelivery';
+import { QUESTION_ISSUES, type IssueDelivery } from '../lib/issueDelivery';
 import { targetOf } from '../lib/runs';
 import { mixUps } from '../lib/mixups';
 import { masteryOf } from '../lib/review';
 import { readClips, wrongOf } from './lessonRoutes';
 import { heardIn, keepWord, meaningChoices, newWordsLeft, pickWords, wordQuestions } from '../lib/level/levelWords';
+import { wordRecall } from '../lib/wordRecall';
 import { cleanIpa, meaningFor, meaningPool, shorten } from '../lib/meanings';
 import { recordPractice, vnDay } from '../lib/gems/xp';
 import { CAP, KINDS, SECONDS, reviewPrompt, type Kind } from '../lib/reviewDue';
@@ -223,9 +224,9 @@ export function registerReviewRoutes(router: any, context: any) {
 	};
 
 	/** One due card as the exercise the learner sees now. The harder the streak, the less is given:
-	 *  word      0 see the word, choose its meaning   1 hear it, choose the word   2 see the meaning, type the word   3+ hear it, type the word
+	 *  word      always heard and typed, in one of three ways (lib/wordRecall.ts)
 	 *  sentence  0 hear it, choose the sentence       1 hear it, type it (first letters given)   2+ hear it, type it */
-	const exercise = async (kind: Kind, r: any, _userId: string, lang: string) => {
+	const exercise = async (kind: Kind, r: any, userId: string, lang: string) => {
 		const streak = Number(r.right_streak) || 0;
 		const id = (kind === 'sentence' ? r.sentence_id : kind === 'form' ? r.lesson_id : kind === 'clip' ? r.clip_id : r.id) as string;
 		const base = { kind, id, streak };
@@ -252,20 +253,9 @@ export function registerReviewRoutes(router: any, context: any) {
 			return { ...base, mode: 'type', prompt: 'sentenceType', clip, ...(streak <= 1 ? { hint: firstLetters(s.text) } : {}) };
 		}
 		if (kind === 'word') {
-			const forms = [r.word, ...(r.forms || [])];
-			const line = await wordLine(r, streak);
-			if (!line) return null;
-			const clip = { video_id: line.video_id, start: line.start, end: line.end };
-			const { meaning, pos } = await wordMeaning(r, lang);
-			if (streak === 0 && meaning) {
-				const wrong = await wrongFor(r.word, meaning, pos, lang);
-				if (wrong.length >= 1) return { ...base, mode: 'choose', prompt: 'meaning', term: r.shown, clip, options: shuffle([meaning, ...wrong]), token: tag(id, meaning) };
-			}
-			if (streak === 2 && meaning) return { ...base, mode: 'type', prompt: 'recall', hint: meaning, clip, letters: r.shown.length };
-			if (streak >= 2) return { ...base, mode: 'type', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}) };
-			const wrong = await lookAlikes(r.word);
-			if (wrong.length < 1) return { ...base, mode: 'type', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}) };
-			return { ...base, mode: 'choose', prompt: 'word', clip, ...(line.text ? blank(line.text, forms) : {}), options: shuffle([r.shown, ...wrong]), token: tag(id, r.shown) };
+			const w = await wordRecall(database, r, userId, lang, { find: (n) => wordLine(r, n), meaningOf: () => wordMeaning(r, lang), wrongOf: (m, pos) => wrongFor(r.word, m, pos, lang, 3) });
+			// The page checks what is typed (as every practice answer); the tokens let the server check it again
+			return { ...base, mode: 'gap', ...w, options: shuffle(w.options), token: w.options.length ? tag(id, w.meaning!) : undefined, heard_token: tag(id, `heard:${w.heard}`) };
 		}
 		// pattern / pair / spell: the sentence the learner missed it in
 		const sentence = r.sentence_id ? await database('il_sentences_v').select('text').where('id', r.sentence_id).first() : null;
@@ -462,7 +452,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		const kind = String(req.body?.kind) as Kind;
 		const id = String(req.body?.id || '');
 		const issue = String(req.body?.issue || '');
-		if (!userId || !KINDS.includes(kind) || !id || !['subtitle_off', 'wrong_answer', 'marked_wrong', 'video_issue', 'other'].includes(issue)) return res.status(400).json({ success: false, message: 'Bad request' });
+		if (!userId || !KINDS.includes(kind) || !id || !QUESTION_ISSUES.includes(issue)) return res.status(400).json({ success: false, message: 'Bad request' });
 		// Only a card of this learner's own; what is filed is read from the server, never from the page (the clip the page says it played is not trusted)
 		const r = UUID_RE.test(id) ? await cardRow(kind, id, userId).catch(() => null) : null;
 		if (!r) return res.status(404).json({ success: false, message: 'Card not found' });
@@ -507,6 +497,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		const choice = clean(req.body?.choice, 300);
 		const typedRaw = clean(req.body?.typed, 300);
 		const typed = tokens(typedRaw);
+		const heardRaw = clean(req.body?.heard, 120);
+		const heard = kind === 'word' && heardRaw && tag(id, `heard:${heardRaw}`) === String(req.body?.heard_token || '') ? heardRaw : '';
 		const sentenceRow = kind === 'sentence' ? await database('il_sentences_v').select('text', 'sub').where('id', r.sentence_id).first() : null;
 		const sameAll = (want: string[], opts: { exact?: boolean } = {}) => want.length === typed.length && want.every((w, k) => {
 			const s = sameWord(w, typed[k]!);
@@ -517,6 +509,12 @@ export function registerReviewRoutes(router: any, context: any) {
 		let formInfo: Awaited<ReturnType<typeof formClip>> = null;
 		if (kind === 'sentence' && !choice && sentenceRow && typedRaw) { marked = diffWords(sentenceRow.text, typedRaw); correct = isRight(marked); }
 		else if (kind === 'sentence' && !choice) correct = !!req.body?.gotit;
+		// A word heard in its sentence: typed as the sentence says it, and its meaning right when that was asked
+		else if (heard) {
+			// Small letters: a word that opens the sentence would count as a name, which is never graded
+			const d = diffWords(heard.toLowerCase(), typedRaw);
+			correct = d.total > 0 && d.right === d.total && (!choice || tag(id, choice) === String(req.body?.token || ''));
+		}
 		else if (choice) correct = tag(id, choice) === String(req.body?.token || '');
 		else if (kind === 'form' || kind === 'clip') {
 			const f = kind === 'clip' ? await formClip(r.lesson_id, id) : await formClip(id, UUID_RE.test(String(req.body?.ref || '')) ? String(req.body.ref) : '__none__');

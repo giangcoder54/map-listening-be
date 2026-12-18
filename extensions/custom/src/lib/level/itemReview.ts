@@ -31,7 +31,7 @@ const PICKS = `
 	SELECT x.key AS id, x.value->>'option' AS option, (x.value->>'right')::boolean AS ok
 	FROM plan_sessions s CROSS JOIN LATERAL jsonb_array_elements(s.stages) st
 	CROSS JOIN LATERAL jsonb_each(coalesce(st->'answers', '{}'::jsonb)) x
-	WHERE s.date_created > now() - make_interval(days => :days) AND x.value->>'slow' IS NULL
+	WHERE s.date_created > now() - make_interval(days => :days) AND x.value->>'slow' IS NULL AND x.value->>'share' IS NULL
 	UNION ALL
 	SELECT x.key, x.value->>'option', NULL
 	FROM test_attempts a CROSS JOIN LATERAL jsonb_each(a.answers) x

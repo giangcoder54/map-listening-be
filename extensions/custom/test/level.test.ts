@@ -9,13 +9,14 @@ import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
-import { DEFAULT_LEVEL_RULES, barOf, recordAnswers, skillPercent, step } from '../src/lib/level/ability';
+import { DEFAULT_LEVEL_RULES, barOf, loadLevelRules, recordAnswers, skillPercent, step } from '../src/lib/level/ability';
 import { planSession, weekStartOf } from '../src/lib/level/planner';
 import { nextReach, openedStep, reachOf, reachWeight } from '../src/lib/level/reach';
 import { levelNotices } from '../src/lib/level/levelNotices';
 import { recordRoom } from '../src/lib/rooms/coopEvidence';
 import { keepWord, pickWords } from '../src/lib/level/levelWords';
 import { gapOf, questionsOf } from '../src/lib/level/levelQuestions';
+import { pickDictation } from '../src/lib/level/dictation';
 import { intensiveAnswers } from '../src/lib/evidence';
 import { buySession, extraSession, finishSession, getSession, saveAnswer, saveStage, today } from '../src/lib/level/levelSession';
 import { buyOffer, moveDown, placementOffer, rankWindows, saveTestAnswer, skipTest, startTest, submitTest, testInfo } from '../src/lib/level/levelTest';
@@ -302,6 +303,41 @@ test('dictation: the gap is cut out of the sentence and typed answers are graded
 	const made = await questionsOf(db, rows.map((r: any) => r.id), 'vi-VN');
 	assert.ok(made.size >= rows.length * 0.95, `${made.size} of ${rows.length} make a question`);
 	for (const q of made.values()) assert.ok(q.typed!.answer && q.end > q.start);
+});
+
+test('whole sentences: a stage of the step asks each sentence once, hides the traps, and every trap counts', async () => {
+	const trx = await db.transaction();
+	try {
+		const u = (await trx('directus_users').first('id')).id;
+		const rules = await loadLevelRules(trx);
+		for (const t of ['learner_skill', 'learn_item_seen', 'plan_sessions', 'plan_weeks']) await trx(t).where('user_id', u).delete();
+		await trx.raw('INSERT INTO learner_profile (user_id, level) VALUES (?, 6) ON CONFLICT (user_id) DO UPDATE SET level = 6', [u]);
+		await trx.raw(`UPDATE il_sentences SET dictate_alone = true, dictate_run = 0`);
+		await trx.raw(`UPDATE il_sentences s SET dictate_run = 2 WHERE EXISTS (SELECT 1 FROM il_sentences x WHERE x.lesson_id = s.lesson_id AND x.n = s.n + 1)`);
+		const fit = { on: false, theta: () => 0, target: 0.7, p: {} };
+		const [week] = await trx('plan_weeks').insert({ user_id: u, week_start: weekStartOf(), level: 6, focus: 'D1', review_families: [], formats: ['F1'] }).returning('id');
+		for (const [step, wholes] of [[0, 0], [1, 2], [3, 4], [4, 3], [5, 2]]) {
+			const d = await pickDictation(trx, u, 6, ['D1', 'D2'], 4, step!, () => true, rules, fit);
+			assert.ok(d, `step ${step} has sentences`);
+			assert.equal(d!.step, step);
+			assert.equal(Object.keys(d!.whole).length, wholes, `step ${step}`);
+			const sentences = [...Object.values(d!.whole).flatMap((w) => w.sentences), ...(await trx('learn_items').whereIn('id', d!.items.filter((x) => !d!.whole[x])).pluck('source_id'))];
+			assert.equal(new Set(sentences).size, sentences.length, 'a sentence twice');
+			const [s] = await trx('plan_sessions').insert({ user_id: u, week_id: week.id, n: step! + 1, minutes: 20, status: 'active', stages: JSON.stringify([{ key: 'main', format: 'F1', items: d!.items, step: d!.step, whole: d!.whole }]) }).returning('id');
+			const page = await getSession(trx, u, s.id, 'vi-VN');
+			const asked = page.stages[0]!.questions;
+			assert.deepEqual(asked.map((q) => q.id), d!.items);
+			assert.ok(!JSON.stringify(page).includes('"spots"') && !JSON.stringify(page).includes('"whole":{'), 'the traps stay here');
+			for (const q of asked) {
+				const n0 = Number((await trx('learn_item_seen').where('user_id', u).count('* as n').first())!.n);
+				await saveAnswer(trx, u, s.id, { question_id: q.id, typed: q.typed!.answer, listens: 1 });
+				const n1 = Number((await trx('learn_item_seen').where('user_id', u).count('* as n').first())!.n);
+				if (q.typed!.whole) assert.equal(n1 - n0, d!.whole[q.id]!.items.length, 'every trap of it counted');
+			}
+			await trx('plan_sessions').where('id', s.id).delete();
+			await trx('learn_item_seen').where('user_id', u).delete();
+		}
+	} finally { await trx.rollback(); }
 });
 
 test('new words: five of the level, heard in a sentence, a missed one joins My words, none is taught twice', async () => {

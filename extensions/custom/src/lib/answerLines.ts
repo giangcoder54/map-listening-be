@@ -83,6 +83,9 @@ export async function answerLines(db: Db, questions: Question[], lang: string): 
 /** The English that shows why the answer is right, each line to hear alone */
 export type Proof = { start: number; end: number; text: string; tr: string | null; line_id?: string };
 
+/** The sentence a word is asked in, as one line; none for a word read aloud */
+export const wordLines = (q: Question): Proof[] => (q.video_id && q.line ? [{ start: q.start, end: q.end, text: q.line, tr: q.line_tr ?? null }] : []);
+
 /**
  * By question id, for every question with a prompt, one row per sentence (the answer box, web components/AnswerBox.vue).
  * The sentences come from question_lines (the same for Extensive, Intensive gist and test questions); a question

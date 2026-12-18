@@ -12,7 +12,7 @@
  */
 import { gapOf } from '../lib/diag/diagGap';
 import { thumbOf } from '../lib/extensive';
-import { typedRight } from '../lib/diag/diagTyped';
+import { typedRight, typedWhole } from '../lib/diag/diagTyped';
 import { wordKey } from '../lib/dict';
 import { fromDict } from './wordsRoutes';
 import { applyEvidence, loadRules } from '../lib/evidence';
@@ -20,6 +20,7 @@ import { recordAnswers, skillsOf } from '../lib/level/ability';
 import { contexts, gradeItem, gradeTest, type AnswerIn, type Item, type PassageIn, type Question } from '../lib/diag/diagScore';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const modeOf = (m: unknown): 'choice' | 'type' | 'full' => (m === 'type' || m === 'full' ? m : 'choice');
 const shuffle = <T>(xs: T[]) => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j]!, a[i]!]; } return a; };
 
 export function registerDiagRoutes(router: any, context: any) {
@@ -85,8 +86,8 @@ export function registerDiagRoutes(router: any, context: any) {
 		const rules = await loadRules(database);
 		return res.json({ success: true, data: {
 			code: form.code, title: form.title, early_stop_wrong: rules.early_stop_wrong, slow_listens_max: rules.slow_listens_max,
-			items: items.map((i: any) => ({ id: i.id, part: i.part, video_id: i.video_id, start: i.start_ms, end: i.end_ms, burned: !!i.burned, gap: gapOf(i.sentence, i.target_text), mode: i.mode === 'type' ? 'type' : 'choice',
-				options: i.mode === 'type' ? [] : shuffle(options.filter((o: any) => o.item_id === i.id)).map((o: any) => ({ id: o.id, text: trOf.get(o.id) ?? o.text })) })),
+			items: items.map((i: any) => ({ id: i.id, part: i.part, video_id: i.video_id, start: i.start_ms, end: i.end_ms, burned: !!i.burned, // a whole sentence to type: its text stays here
+				gap: i.mode === 'full' ? null : gapOf(i.sentence, i.target_text), mode: modeOf(i.mode), options: i.mode === 'type' || i.mode === 'full' ? [] : shuffle(options.filter((o: any) => o.item_id === i.id)).map((o: any) => ({ id: o.id, text: trOf.get(o.id) ?? o.text })) })),
 			passage: questions.length ? {
 				video_id: pv ? pv.youtube_video_id : questions[0].video_id, start: pv ? form.passage_start_ms : questions[0].start_ms, end: pv ? form.passage_end_ms : questions[0].end_ms, burned: pv ? !!form.passage_cover : !!questions[0].burned,
 				questions: questions.map((q: any) => {
@@ -106,10 +107,11 @@ export function registerDiagRoutes(router: any, context: any) {
 	router.post('/diag/check', wrap('check', async (req, res) => {
 		const b = req.body || {};
 		if (b.item_id && UUID.test(String(b.item_id))) {
-			const item = await database('diag_items').where('id', b.item_id).first('target_text', 'mode');
+			const item = await database('diag_items as i').leftJoin('il_sentences as s0', 's0.id', 'i.il_sentence_id').leftJoin('video_lines as vl', 'vl.id', database.raw('coalesce(i.line_id, s0.line_id)'))
+				.where('i.id', b.item_id).first('i.target_text', 'i.mode', 'vl.text as sentence');
 			const right = await database('diag_options').where({ item_id: b.item_id, is_right: true }).first('id', 'text');
 			if (!right || !item) return res.status(404).json({ success: false });
-			const ok = item.mode === 'type' ? typedRight([item.target_text, right.text], b.typed) : !!b.option_id && String(b.option_id) === right.id;
+			const ok = item.mode === 'full' ? typedWhole(item.sentence || '', item.target_text, String(b.typed || '').slice(0, 400)).right : item.mode === 'type' ? typedRight([item.target_text, right.text], b.typed) : !!b.option_id && String(b.option_id) === right.id;
 			return res.json({ success: true, data: { right: ok, target: ok ? null : item.target_text } });
 		}
 		if (b.question_id && UUID.test(String(b.question_id))) {
@@ -171,14 +173,14 @@ export function registerDiagRoutes(router: any, context: any) {
 				database.raw('(SELECT s2.id FROM il_sentences s2 WHERE s2.line_id = vl.id LIMIT 1) as sentence_id'),
 				'vl.text as sentence', 'sv.youtube_video_id as video_id');
 		const optRows = await database('diag_options').whereIn('item_id', itemRows.map((i: any) => i.id));
-		const items: Item[] = itemRows.map((i: any) => ({ id: i.id, part: i.part, group: i.group_code, family: i.family_code, level: i.level, weight: Number(i.weight), wpm: i.wpm, accent: i.accent, mode: i.mode === 'type' ? 'type' : 'choice', target: i.target_text, level9: i.level9,
+		const items: Item[] = itemRows.map((i: any) => ({ id: i.id, part: i.part, group: i.group_code, family: i.family_code, level: i.level, weight: Number(i.weight), wpm: i.wpm, accent: i.accent, mode: modeOf(i.mode), target: i.target_text, sentence: i.sentence, level9: i.level9,
 			options: optRows.filter((o: any) => o.item_id === i.id).map((o: any) => ({ id: o.id, text: o.text, is_right: o.is_right, cause_group: o.cause_group, cause_family: o.cause_family })) }));
 		const qrows = await database('diag_questions').where('form_id', form.id);
 		const questions: Question[] = qrows.map((q: any) => ({ id: q.id, half: q.half, right_index: q.right_index }));
 		const known = new Set(items.map((i) => i.id));
 		const answers: AnswerIn[] = (Array.isArray(body.answers) ? body.answers : []).filter((a: any) => known.has(String(a?.item_id))).map((a: any) => ({
 			item_id: String(a.item_id), option_id: a.option_id ? String(a.option_id) : null, listens: Math.max(1, Math.min(9, Number(a.listens) || 1)),
-			slow_option_id: a.slow_option_id ? String(a.slow_option_id) : null, asked_slow: !!a.asked_slow, typed: typeof a.typed === 'string' ? a.typed.slice(0, 160) : null, slow_typed: typeof a.slow_typed === 'string' ? a.slow_typed.slice(0, 160) : null,
+			slow_option_id: a.slow_option_id ? String(a.slow_option_id) : null, asked_slow: !!a.asked_slow, typed: typeof a.typed === 'string' ? a.typed.slice(0, 400) : null, slow_typed: typeof a.slow_typed === 'string' ? a.slow_typed.slice(0, 400) : null,
 			unknown_words: (Array.isArray(a.unknown_words) ? a.unknown_words : []).slice(0, 8).map((w: any) => String(w).slice(0, 60)),
 		}));
 		const passage: PassageIn[] = (Array.isArray(body.passage) ? body.passage : []).filter((p: any) => qrows.some((q: any) => q.id === p?.question_id)).map((p: any) => ({
@@ -204,7 +206,7 @@ export function registerDiagRoutes(router: any, context: any) {
 			const rows = answers.filter((x) => byItem.has(x.item_id)).map((x) => {
 				const it = byItem.get(x.item_id)!;
 				const g = gradeItem(it, x);
-				const slowGiven = it.mode === 'type' ? !!x.slow_typed : !!x.slow_option_id;
+				const slowGiven = it.mode === 'type' || it.mode === 'full' ? !!x.slow_typed : !!x.slow_option_id;
 				return { attempt_id: attemptId, item_id: x.item_id, option_id: x.option_id, is_right: g.right, listens: x.listens ?? 1, unknown_words: x.unknown_words || [],
 					slow_option_id: x.slow_option_id, slow_is_right: slowGiven ? g.final_right && !g.right : null, typed: x.typed ?? null, slow_typed: x.slow_typed ?? null };
 			});

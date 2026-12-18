@@ -246,7 +246,12 @@ export async function saveLine(db: any, lineId: string, patch: LinePatch, opts: 
 			await trx('il_sentences').where('id', s.id).update({ text, start_ms: start, end_ms: end, key_words: keep });
 		}
 		if (sentences.length) {
-			if (textChanged) await trx('il_explain').whereIn('sentence_id', sentences.map((s: any) => s.id)).delete();
+			if (textChanged) {
+				await trx('il_explain').whereIn('sentence_id', sentences.map((s: any) => s.id)).delete();
+				// "may be typed whole" was said of the old text: it is read again, with the runs that reach this sentence
+				await trx('il_sentences').whereIn('id', sentences.map((s: any) => s.id)).update({ dictate_alone: null, dictate_run: null });
+				for (const s of sentences) await trx('il_sentences').where('lesson_id', s.lesson_id).whereBetween('n', [s.n - 2, s.n - 1]).update({ dictate_run: null });
+			}
 			await trx('il_lessons').whereIn('id', [...new Set(sentences.map((s: any) => s.lesson_id))]).update({ date_updated: trx.fn.now() });
 		}
 		if (opts.subtitle) await saveLineSubtitle(trx, lineId, opts.subtitle);

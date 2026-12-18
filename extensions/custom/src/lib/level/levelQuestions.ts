@@ -29,7 +29,9 @@ export type Question = {
 	prompt: string; options: { id: string; text: string }[]
 	answer_id: string; explain: string | null
 	/** dictation: the sentence around the gap and the words to type. No options. */
-	typed?: { before: string; after: string; answer: string }
+	typed?: { before: string; after: string; answer: string; /** all of it is typed: one sentence, or 2-3 in a row (lib/level/dictation.ts) */ whole?: 'sentence' | 'run' }
+	/** the sentence said right before a whole one, played first with its text, to get into the talk */
+	lead_in?: { start: number; text: string; tr: string | null }
 	/** a new word: the page asks what it means (lib/level/levelWords.ts). An empty video_id = the page reads `line` aloud */
 	word?: string
 	sense_id?: string
@@ -39,6 +41,8 @@ export type Question = {
 	pos?: string | null
 	line_tr?: string | null
 	line_mark?: string | null
+	/** a new word: the shared line `line` is read from (admin report screen), null when the sentence has none */
+	line_id?: string | null
 	/** a new word: the word exactly as `line` says it ("falls apart" for fall apart) */
 	heard_as?: string | null
 	/** a new word in a video: the sentence said just before, played first so there is something to guess from */
@@ -193,8 +197,9 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 			out.set(item.id, {
 				...base, video_id: s.youtube_video_id, start: s.start_ms, end: s.end_ms, burned: !!s.has_burned_subs,
 				prompt: '', options: [], answer_id: '', typed: gap,
-				// the note is written in Vietnamese only: another language shows the sentence alone
-				explain: lang === BASE ? String(trap.note || '') || null : null, line: String(s.text), title: null,
+				// No note: the traps' notes were written from the text, not from the audio, and some are wrong (a word said
+				// clearly "explained" as reduced). They come back once each is checked by ear (web docs/truong-hop-dac-biet-khi-nghe.md)
+				explain: null, line: String(s.text), title: null,
 			});
 		} else if (item.source === 'il_gist') {
 			const l = ilBy.get(item.source_id);

@@ -9,6 +9,7 @@
  * No table changes. Every count filters on source_video_id (or the YouTube id for the report boxes), each with an index.
  */
 import { isStaff } from '../lib/staff';
+import { issueSource } from './adminTestRoutes';
 import { EFFECTIVE } from '../lib/videoTags';
 import { PLAYABLE } from '../lib/level/playable';
 
@@ -118,10 +119,10 @@ export function registerAdminVideoUsageRoutes(router: any, context: any) {
 					EXISTS (SELECT 1 FROM video_lines_outdated WHERE source_video_id = :v) AS outdated,
 					(SELECT count(*) FROM transcript_line_reviews r JOIN video_lines l ON l.id = r.line_id
 						WHERE l.source_video_id = :v AND r.resolved_at IS NULL)::int AS reviews,
-					(SELECT count(*) FROM lex_occurrences WHERE source_video_id = :v)::int AS occurrences,
-					(SELECT count(DISTINCT sense_id) FROM lex_occurrences WHERE source_video_id = :v)::int AS senses,
+					(SELECT count(*) FROM lex_occurrences WHERE (source_video_id = :v OR (owner_type = 'el_lesson' AND owner_id IN (SELECT id FROM el_lessons WHERE source_video_id = :v))))::int AS occurrences,
+					(SELECT count(DISTINCT sense_id) FROM lex_occurrences WHERE (source_video_id = :v OR (owner_type = 'el_lesson' AND owner_id IN (SELECT id FROM el_lessons WHERE source_video_id = :v))))::int AS senses,
 					(SELECT count(DISTINCT o.sense_id) FROM lex_occurrences o JOIN lex_senses s ON s.id = o.sense_id
-						WHERE o.source_video_id = :v AND coalesce(s.example_en, '') = '')::int AS senses_no_example,
+						WHERE (o.source_video_id = :v OR (o.owner_type = 'el_lesson' AND o.owner_id IN (SELECT id FROM el_lessons WHERE source_video_id = :v))) AND coalesce(s.example_en, '') = '')::int AS senses_no_example,
 					(SELECT count(*) FROM listening_clips WHERE source_video_id = :v)::int AS clips,
 					(SELECT count(*) FROM listening_clips WHERE source_video_id = :v AND lesson_id IS NOT NULL)::int AS clips_in_lessons,
 					(SELECT count(*) FROM listening_clips WHERE source_video_id = :v AND practice_lesson_id IS NOT NULL)::int AS clips_in_bank,
@@ -154,6 +155,26 @@ export function registerAdminVideoUsageRoutes(router: any, context: any) {
 						UNION ALL SELECT i.status FROM el_issues i JOIN el_lessons l ON l.id = i.lesson_id WHERE l.source_video_id = :v) x GROUP BY 1`, { y, v: id }),
 			]);
 
+			// Each question and word on this video, with the screen that edits it
+			const learn: any[] = (await database.raw(`SELECT i.source, i.source_id, i.state FROM learn_items i JOIN learn_passages p ON p.id = i.passage_id
+				WHERE p.source_video_id = ? AND i.active ORDER BY i.source, i.state LIMIT 80`, [id])).rows;
+			const of = (s: string) => learn.filter((x) => x.source === s).map((x) => x.source_id);
+			const [elQ, ilS, tqQ, clipQ, wordQ] = await Promise.all([
+				database('el_questions').whereIn('id', of('el_question')).select('id', 'prompt'),
+				database('il_sentences').whereIn('id', of('il_trap')).select('id', 'text'),
+				database('test_questions').whereIn('id', of('test_question')).select('id', 'prompt'),
+				database('listening_clips').whereIn('id', of('clip')).select('id', 'answer'),
+				database('lex_occurrences as o').join('lex_entries as e', 'e.id', 'o.entry_id').whereNotNull('o.sense_id')
+					.where((w: any) => w.where('o.source_video_id', id).orWhere((x: any) => x.where('o.owner_type', 'el_lesson').whereIn('o.owner_id', database('el_lessons').where('source_video_id', id).select('id'))))
+					.select('o.id', 'e.id as entry_id', 'e.lemma').orderBy('e.lemma').limit(60),
+			]);
+			const text = new Map<string, string>([...elQ.map((r: any) => [r.id, r.prompt]), ...ilS.map((r: any) => [r.id, r.text]), ...tqQ.map((r: any) => [r.id, r.prompt]), ...clipQ.map((r: any) => [r.id, r.answer])] as [string, string][]);
+			const KIND: Record<string, string> = { clip: 'Đoạn nghe', el_question: 'Câu Extensive', il_gist: 'Ý chính Intensive', il_trap: 'Bẫy Intensive', test_question: 'Câu test tuần' };
+			const places = await Promise.all(learn.map(async (x) => ({
+				kind: KIND[x.source] ?? x.source, state: x.state, label: String(text.get(x.source_id) ?? '').replace(/\s+/g, ' ').slice(0, 90) || '(không có chữ)',
+				to: await issueSource(database, { item_id: '', source: null }, { source: x.source, source_id: x.source_id }),
+			})));
+			const wordList = wordQ.map((w: any) => ({ lemma: w.lemma, to: { path: '/admin/library', query: { tab: 'words', word: w.entry_id, occurrence: w.id } } }));
 			const facts = (await usageFacts(database, [id]))[id];
 			const why = reasonsOf(facts);
 			const c = counts.rows[0];
@@ -182,7 +203,8 @@ export function registerAdminVideoUsageRoutes(router: any, context: any) {
 						sentences: c.sentences, captions: c.captions, partial: c.partial, outdated: c.outdated, reviews: c.reviews,
 						translations: translations.rows,
 					},
-					words: { occurrences: c.occurrences, senses: c.senses, senses_no_example: c.senses_no_example },
+					places, word_list: wordList,
+						words: { occurrences: c.occurrences, senses: c.senses, senses_no_example: c.senses_no_example },
 					clips: {
 						total: c.clips, in_lessons: c.clips_in_lessons, in_bank: c.clips_in_bank,
 						hidden_daily: c.clips_hidden_daily, hidden_bank: c.clips_hidden_bank, bank_video: practice ?? null,
