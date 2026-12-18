@@ -4,6 +4,7 @@
  *   GET    /admin/library/meta                   topics, content types, counts (untagged, broken...)
  *   GET    /admin/library/videos                 ?page&limit&q&channel&topic&type&level_min&level_max
  *                                                &subs=manual|asr&flag=untagged|broken|low|pick|manual
+ *                                                &why=no_transcript|broken|no_clips|no_lessons|review
  *                                                &ids=a,b&sort=new|level|level_desc|length
  *                                                -> { items, total, page, limit }
  *   PATCH  /admin/library/videos/:id             { topic, subtopics, content_type, level_manual,
@@ -23,6 +24,7 @@
 import { isStaff } from '../lib/staff';
 import { CONTENT_TYPES, EFFECTIVE, aiTag, computeSignals, relevel } from '../lib/videoTags';
 import { aiConfigured } from '../lib/ai';
+import { reasonsOf, usageFacts } from './adminVideoUsageRoutes';
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const int = (v: any, d: number, min: number, max: number) => Math.min(max, Math.max(min, Number.parseInt(v, 10) || d));
@@ -87,6 +89,14 @@ export function registerAdminLibraryRoutes(router: any, context: any) {
 		if (flag === 'failed') where.push('t.ai_error IS NOT NULL');
 		if (flag === 'pick') where.push('t.editor_pick');
 		if (flag === 'manual') where.push('(t.topic IS NOT NULL OR t.content_type IS NOT NULL OR t.level_manual IS NOT NULL)');
+		const WHY: Record<string, string> = {
+			no_transcript: "NOT EXISTS (SELECT 1 FROM video_lines w WHERE w.source_video_id = v.id AND w.kind = 'sentence')",
+			broken: 'coalesce(t.broken, false)',
+			no_clips: 'NOT EXISTS (SELECT 1 FROM listening_clips w WHERE w.source_video_id = v.id)',
+			no_lessons: 'NOT EXISTS (SELECT 1 FROM il_lessons w WHERE w.source_video_id = v.id) AND NOT EXISTS (SELECT 1 FROM el_lessons w WHERE w.source_video_id = v.id)',
+			review: 'EXISTS (SELECT 1 FROM transcript_line_reviews w JOIN video_lines wl ON wl.id = w.line_id WHERE wl.source_video_id = v.id AND w.resolved_at IS NULL)',
+		};
+		if (WHY[s('why')]) where.push(`(${WHY[s('why')]})`);
 		const ids = s('ids').split(',').filter((x) => UUID.test(x));
 		if (s('ids')) {
 			if (!ids.length) return res.json({ success: true, data: { items: [], total: 0, page, limit } });
@@ -117,6 +127,11 @@ export function registerAdminLibraryRoutes(router: any, context: any) {
 					LIMIT ? OFFSET ?`, [...args, limit, (page - 1) * limit]),
 				database.raw(`SELECT count(*)::int AS n ${from}`, args),
 			]);
+			const facts = await usageFacts(database, items.rows.map((r: any) => r.id));
+			for (const r of items.rows) {
+				const u = facts[r.id] ? reasonsOf(facts[r.id]) : null;
+				r.usage = u ? { summary: u.summary, on: u.on } : null;
+			}
 			return res.json({ success: true, data: { items: items.rows, total: total.rows[0].n, page, limit } });
 		} catch (e) {
 			return fail(res, 'videos', e);

@@ -10,8 +10,85 @@
  */
 import { isStaff } from '../lib/staff';
 import { EFFECTIVE } from '../lib/videoTags';
+import { PLAYABLE } from '../lib/level/playable';
 
 const UUID = /^[0-9a-f-]{36}$/i;
+
+
+export type Reason = { place: string; label: string; status: 'on' | 'off' | 'na'; text: string; to?: string }
+type Facts = Record<string, any>
+
+/** One batch of facts for many videos: a handful of grouped queries, each filtered on the video ids (indexed). */
+export async function usageFacts(database: any, ids: string[]): Promise<Record<string, Facts>> {
+	const out: Record<string, Facts> = {};
+	if (!ids.length) return out;
+	const mark = ids.map(() => '?').join(',');
+	const [base, items, il, el, forms] = await Promise.all([
+		database.raw(`SELECT v.id, v.youtube_video_id AS yt, coalesce(t.broken, false) AS broken, p.pool,
+				(SELECT count(*) FROM video_lines l WHERE l.source_video_id = v.id AND l.kind = 'sentence')::int AS sentences,
+				EXISTS (SELECT 1 FROM video_lines_outdated o WHERE o.source_video_id = v.id) AS outdated,
+				(SELECT count(*) FROM transcript_line_reviews r JOIN video_lines l ON l.id = r.line_id WHERE l.source_video_id = v.id AND r.resolved_at IS NULL)::int AS reviews,
+				(SELECT count(*) FROM listening_clips c WHERE c.source_video_id = v.id)::int AS clips,
+				(SELECT count(*) FROM listening_clips c JOIN daily_hidden_clips h ON h.clip_id = c.id WHERE c.source_video_id = v.id)::int AS clips_hidden_daily,
+				(SELECT status FROM practice_videos b WHERE b.source_video_id = v.id LIMIT 1) AS bank
+			FROM source_videos v LEFT JOIN video_tags t ON t.source_video_id = v.id LEFT JOIN video_content_pool p ON p.video_id = v.id
+			WHERE v.id IN (${mark})`, ids),
+		database.raw(`SELECT p.source_video_id AS id,
+				count(*) FILTER (WHERE i.state = 'practice' AND p.pool = 'practice')::int AS practice,
+				count(*) FILTER (WHERE i.state = 'practice' AND p.pool = 'practice' AND ${PLAYABLE})::int AS playable,
+				count(*) FILTER (WHERE i.state = 'practice' AND p.pool = 'practice' AND ${PLAYABLE}
+					AND NOT (i.source = 'clip' AND EXISTS (SELECT 1 FROM daily_hidden_clips h WHERE h.clip_id = i.source_id)))::int AS daily,
+				count(*) FILTER (WHERE i.state = 'test')::int AS test_items
+			FROM learn_items i JOIN learn_passages p ON p.id = i.passage_id
+			WHERE i.active AND p.source_video_id IN (${mark}) GROUP BY 1`, ids),
+		database.raw(`SELECT source_video_id AS id, count(*)::int AS n, count(*) FILTER (WHERE status = 'published')::int AS live FROM il_lessons WHERE source_video_id IN (${mark}) GROUP BY 1`, ids),
+		database.raw(`SELECT source_video_id AS id, count(*)::int AS n, count(*) FILTER (WHERE status = 'published')::int AS live FROM el_lessons WHERE source_video_id IN (${mark}) GROUP BY 1`, ids),
+		database.raw(`SELECT passage_video_id AS id, count(*)::int AS n, count(*) FILTER (WHERE status = 'published')::int AS live FROM diag_forms WHERE passage_video_id IN (${mark}) GROUP BY 1`, ids),
+	]);
+	for (const r of base.rows) out[r.id] = { ...r, practice: 0, playable: 0, daily: 0, test_items: 0, il: 0, il_live: 0, el: 0, el_live: 0, forms: 0, forms_live: 0 };
+	for (const r of items.rows) Object.assign(out[r.id] || {}, { practice: r.practice, playable: r.playable, daily: r.daily, test_items: r.test_items });
+	for (const r of il.rows) Object.assign(out[r.id] || {}, { il: r.n, il_live: r.live });
+	for (const r of el.rows) Object.assign(out[r.id] || {}, { el: r.n, el_live: r.live });
+	for (const r of forms.rows) Object.assign(out[r.id] || {}, { forms: r.n, forms_live: r.live });
+	return out;
+}
+
+/**
+ * Where learners meet a video and why not, from the same rules the selection code uses: an item is served when it is active,
+ * state 'practice', in the practice pool, PLAYABLE (lib/level/playable.ts) and, for a clip, not hidden from daily.
+ * `block` is the first thing that stops the video everywhere (transcript), `why` the filter key of the first reason.
+ */
+export function reasonsOf(f: Facts): { reasons: Reason[]; summary: string; why: string | null; on: number } {
+	const tr = `/admin/library?tab=transcript&video=${f.yt}`;
+	const bank = '/admin/practice';
+	let block: { text: string; why: string } | null = null;
+	if (!f.sentences) block = { text: 'chưa có transcript', why: 'no_transcript' };
+	else if (f.broken) block = { text: 'sub lỗi, cần làm lại', why: 'broken' };
+	else if (f.outdated) block = { text: 'transcript lệch so với video', why: 'outdated' };
+	const asTest = f.pool === 'test';
+	const reasons: Reason[] = [];
+	// A test-source video is never meant for practice: its practice places read "not used", not "missing".
+	const add = (place: string, label: string, on: boolean, na: boolean, text: string, to?: string) =>
+		reasons.push({ place, label, status: on ? 'on' : na || (asTest && ['daily', 'bank', 'intensive', 'extensive'].includes(place)) ? 'na' : 'off', text, to });
+
+	const dailyWhy = asTest ? 'video thuộc nguồn thi' : block ? block.text
+		: !f.clips && !f.practice ? 'chưa có đoạn nghe hay câu hỏi luyện'
+		: !f.practice ? 'chưa có câu nào ở trạng thái luyện'
+		: !f.playable ? `${f.practice} câu chưa đủ điều kiện (đoạn nghe thiếu đáp án sai, hoặc câu Extensive không gắn một đoạn)`
+		: !f.daily ? `${f.clips_hidden_daily} đoạn bị ẩn khỏi hằng ngày` : `${f.daily} câu đang luyện`;
+	add('daily', 'Hằng ngày', !asTest && !block && f.daily > 0, false, dailyWhy, f.daily ? undefined : bank);
+	add('bank', 'Kho bài tập', f.bank === 'published', false, f.bank === 'published' ? 'bài kho đã xuất bản' : f.bank ? 'bài kho còn nháp' : 'chưa tạo bài kho', bank);
+	add('intensive', 'Intensive', f.il_live > 0, false, f.il_live ? `${f.il_live} bài đã xuất bản` : f.il ? `${f.il} bài còn nháp` : 'chưa có bài', '/admin/library?tab=intensive');
+	add('extensive', 'Extensive', f.el_live > 0, false, f.el_live ? `${f.el_live} bài đã xuất bản` : f.el ? `${f.el} bài còn nháp` : 'chưa có bài', '/admin/library?tab=extensive');
+	add('weekly', 'Thi tuần', f.test_items > 0, !asTest && !f.test_items, f.test_items ? `${f.test_items} câu thi` : asTest ? 'chưa có câu thi' : 'video luyện: không đưa vào thi (đúng quy định)', '/admin/library?tab=weekly');
+	add('diag', 'Bài test nghe', f.forms_live > 0, !asTest && !f.forms, f.forms_live ? `${f.forms_live} đề đã xuất bản` : f.forms ? 'đề còn nháp' : asTest ? 'chưa có đề' : 'video luyện: không đưa vào thi (đúng quy định)', '/admin/library?tab=test');
+
+	const on = reasons.filter((r) => r.status === 'on').length;
+	const first = reasons.find((r) => r.status === 'off' && ['daily', 'bank', 'intensive', 'extensive', 'weekly', 'diag'].includes(r.place));
+	const why = block?.why ?? (!f.clips ? 'no_clips' : !f.il && !f.el ? 'no_lessons' : null);
+	const summary = on ? `đang dùng ${on} nơi` : `chưa dùng: ${block?.text ?? (!f.clips ? 'chưa có đoạn nghe' : first?.text ?? 'chưa có gì xuất bản')}`;
+	return { reasons, summary, why, on };
+}
 
 export function registerAdminVideoUsageRoutes(router: any, context: any) {
 	const { database, logger } = context;
@@ -77,6 +154,8 @@ export function registerAdminVideoUsageRoutes(router: any, context: any) {
 						UNION ALL SELECT i.status FROM el_issues i JOIN el_lessons l ON l.id = i.lesson_id WHERE l.source_video_id = :v) x GROUP BY 1`, { y, v: id }),
 			]);
 
+			const facts = (await usageFacts(database, [id]))[id];
+			const why = reasonsOf(facts);
 			const c = counts.rows[0];
 			const sum = (rows: any[], f: (r: any) => boolean) => rows.filter(f).reduce((n, r) => n + r.n, 0);
 			const questionRows = items.rows;
@@ -112,6 +191,8 @@ export function registerAdminVideoUsageRoutes(router: any, context: any) {
 					questions: { by_source: questionRows, practice: practiceLive },
 					tests: { questions: tests.rows, forms: forms.rows },
 					where,
+					reasons: why.reasons,
+					summary: why.summary,
 					reports: {
 						waiting: sum(issueRows, (r) => r.status === 'new'),
 						done: sum(issueRows, (r) => r.status !== 'new'),
