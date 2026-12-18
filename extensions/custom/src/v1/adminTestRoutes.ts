@@ -15,6 +15,7 @@
  *   PUT    /admin/test-questions/:id/cover     { cover } hide the picture while it plays (answer shown on screen)
  *   DELETE /admin/test-questions/:id           delete one nobody has met (409 otherwise: reject it instead)
  *
+ *   GET    /admin/reports/count                how many reports wait in each box (the red number in the admin menu)
  *   GET    /admin/level-issues                 problems learners reported in daily sessions ?status=new|done
  *   GET    /admin/level-issues/:id             preview range, answer lines and link to the source editor
  *   PUT    /admin/level-issues/:id             { status, resolution? } or { hidden } (report stays open)
@@ -97,6 +98,14 @@ export function registerAdminTestRoutes(router: any, context: any) {
 				database.raw("coalesce(i.delivery->>'channel', 'daily') AS channel"))
 			.where('i.status', status).orderBy('i.date_created', 'desc').limit(200);
 		return res.json({ success: true, data: { items } });
+	}));
+	/** How many reports wait, for the red number in the admin menu: three cheap counts, no rows. */
+	router.get('/admin/reports/count', staff(async (_req, res) => {
+		const row = (await database.raw(`SELECT
+			(SELECT count(*) FROM level_issues WHERE status = 'new')::int AS question,
+			(SELECT count(*) FROM il_issues WHERE status = 'new')::int AS intensive,
+			(SELECT count(*) FROM el_issues WHERE status = 'new')::int AS extensive`)).rows[0];
+		return res.json({ success: true, data: { question: row.question, intensive: row.intensive, extensive: row.extensive, total: row.question + row.intensive + row.extensive } });
 	}));
 	/** One list over the three report boxes (level_issues by the screen reported from, il_issues, el_issues), newest first, with how many
 	 *  of each wait. Read only: handling a report stays in its own detail screen. ?status=new|done &box=all|daily|bank|sense|review|test|intensive|extensive */
