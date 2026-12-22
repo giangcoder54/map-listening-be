@@ -106,11 +106,11 @@ export async function pickDictation(db: Db, userId: string, level: number, famil
 	take: (x: { id: string; family: string; video: string; start: number; end: number }) => boolean, rules: Rules, fit: Fit): Promise<Dictation | null> {
 	// LATERAL with LIMIT: each line by its key. Through il_sentences_v the planner reads all of video_lines (a second)
 	const rows = (await db.raw(`
-		SELECT s.id, s.lesson_id, s.n, coalesce(vl.start_ms, s.start_ms) AS start_ms, coalesce(vl.end_ms, s.end_ms) AS end_ms, s.dictate_alone, s.dictate_run, l.source_video_id AS video,
+		SELECT s.id, s.lesson_id, s.n, vl.start_ms, vl.end_ms, s.dictate_alone, s.dictate_run, l.source_video_id AS video,
 			i.id AS item, i.family, i.b, i.level, i.uses,
 			EXISTS (SELECT 1 FROM user_topic_prefs t WHERE t.user_id = ? AND t.topic = p.topic) AS favourite
 		FROM il_sentences s JOIN il_lessons l ON l.id = s.lesson_id
-		LEFT JOIN LATERAL (SELECT start_ms, end_ms FROM video_lines WHERE id = s.line_id LIMIT 1) vl ON true
+		JOIN LATERAL (SELECT start_ms, end_ms FROM video_lines WHERE id = s.line_id LIMIT 1) vl ON true
 		LEFT JOIN daily_learn_items i ON i.source = 'il_trap' AND i.source_id = s.id AND i.active AND i.state = 'practice'
 			AND i.hidden_at IS NULL AND i.family <> 'M2' AND i.level BETWEEN ? AND ?
 		LEFT JOIN learn_passages p ON p.id = i.passage_id AND p.pool = 'practice'

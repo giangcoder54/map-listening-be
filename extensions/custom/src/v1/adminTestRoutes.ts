@@ -307,7 +307,7 @@ export function registerAdminTestRoutes(router: any, context: any) {
 	/** One set of rules for add and edit */
 	const read = async (b: any, practice: boolean): Promise<{ error: string } | { question: any; family: string; level: number; lineIds: string[] | null }> => {
 		const youtube = String(b.youtube_video_id || '').trim();
-		const video = youtube ? await database('source_videos').where('youtube_video_id', youtube).first('id', 'transcript') : null;
+		const video = youtube ? await database('source_videos').where('youtube_video_id', youtube).first('id') : null;
 		if (!video) return { error: 'Video này chưa có trong thư viện (nhập mã YouTube 11 ký tự)' };
 		// practice may share a video with other practice, never with a test; a test needs a video nobody met
 		const used = (await database.raw(practice ? `SELECT EXISTS (SELECT 1 FROM learn_passages WHERE source_video_id = :v AND pool = 'test') AS used` : `SELECT EXISTS (SELECT 1 FROM el_lessons WHERE source_video_id = :v) OR EXISTS (SELECT 1 FROM il_lessons WHERE source_video_id = :v)
@@ -329,17 +329,18 @@ export function registerAdminTestRoutes(router: any, context: any) {
 		if (!Number.isInteger(level) || level < 1 || level > 9) return { error: 'Level đoạn nghe từ 1 đến 9' };
 		// The answer sentences are ticked from the video's own sentences (line_ids); a script that still sends `heard` is matched by the database
 		let lineIds: string[] | null = null;
+		const lines: any[] = await linesIn(video.id, start, end);
 		let heard = String(b.heard || '').trim();
 		if (Array.isArray(b.line_ids)) {
 			lineIds = [...new Set(b.line_ids.map(String))] as string[];
 			if (!lineIds.length) return { error: 'Tick ít nhất một câu chứa đáp án' };
-			const rows = lineIds.every((x) => UUID_RE.test(x)) ? await linesIn(video.id, start, end) : [];
+			const rows = lineIds.every((x) => UUID_RE.test(x)) ? lines : [];
 			const picked = rows.filter((l: any) => lineIds!.includes(l.id));
 			if (picked.length !== lineIds.length) return { error: 'Có câu không thuộc đoạn nghe này: tick lại các câu' };
 			heard = picked.map((l: any) => l.text).join(' ');
 		}
 		if (!heard) return { error: 'Tick câu chứa đáp án' };
-		const said = norm(list(video.transcript).filter((c: any) => c.end > start && c.start < end).map((c: any) => c.text).join(' '));
+		const said = norm(lines.map((l) => l.text).join(' '));
 		if (!said.includes(norm(heard)) && !lineIds) return { error: 'Câu chứa đáp án không có trong transcript ở đoạn này (kiểm tra lại mốc giây)' };
 		if (prompt.includes('___')) {
 			const sentence = prompt.split('\n').pop()!.trim().replace(/^"|"$/g, '');

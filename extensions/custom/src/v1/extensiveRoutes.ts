@@ -18,6 +18,7 @@
  *
  * Guests can play free lessons; nothing is saved for them. A premium lesson needs Premium or Kim cương (lib/gems/contentUnlocks.ts).
  */
+import { coverOf } from '../lib/burnedSubs';
 import { createHash } from 'node:crypto';
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { linesOf, plainTr, subsOfLines } from '../lib/lines';
@@ -219,7 +220,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 	const findLesson = (key: string, db = database) => {
 		if (!KEY_RE.test(key) && !UUID_RE.test(key)) return null;
 		return db('el_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.title as video_title')
+			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.title as video_title', 'sv.has_burned_subs', 'sv.burned_subs_band')
 			.where(UUID_RE.test(key) ? 'l.id' : 'l.short_id', key).first();
 	};
 
@@ -243,6 +244,8 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const final = questions.find((x: any) => !x.segment_id);
 		return {
 			video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, preview_questions: !!l.preview_questions,
+			// Only when there is one: a lesson without keeps the version its attempts already point at
+			...(l.has_burned_subs ? { burned_subs: coverOf(l) } : {}),
 			segments: (segments as { id: string; n: number; start_ms: number; end_ms: number }[]).map((s) => ({ n: s.n, start: s.start_ms, end: s.end_ms, questions: questions.filter((x: any) => x.segment_id === s.id).map(q) })),
 			final: final ? q(final) : null,
 			lines: lines.map(({ id, ...cue }) => ({ ...cue, tr: subs.get(id)?.text ?? null })),

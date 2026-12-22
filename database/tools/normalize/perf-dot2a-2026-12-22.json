@@ -1,0 +1,37 @@
+{
+ "when": "2026-12-22",
+ "runs": 3,
+ "note": "after Đợt 2A, median, sim.sh core, 2 CPUs, admin words only (copy without seeded learners)",
+ "rows": [
+  {
+   "name": "admin words, exact",
+   "p50": 21.1,
+   "p95": 25.6,
+   "p99": 27.1,
+   "queries": 4,
+   "db_ms": 23.2,
+   "rows": 27,
+   "blocks": 11909
+  },
+  {
+   "name": "admin words, part of a word",
+   "p50": 22.2,
+   "p95": 27,
+   "p99": 30.7,
+   "queries": 4,
+   "db_ms": 20,
+   "rows": 50,
+   "blocks": 12777
+  },
+  {
+   "name": "admin words, page 200",
+   "p50": 18.2,
+   "p95": 24.2,
+   "p99": 26.7,
+   "queries": 4,
+   "db_ms": 17.1,
+   "rows": 50,
+   "blocks": 15978
+  }
+ ]
+}

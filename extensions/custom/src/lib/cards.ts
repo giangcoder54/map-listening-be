@@ -84,8 +84,8 @@ export type GapOpts = { difficulty?: [number, number]; exclude?: string[]; ruled
 export async function buildGap(db: any, rand: Rand = secureRand, opts: GapOpts = {}) {
 	const base = () => {
 		const q = db('listening_clips as c').join('source_videos as sv', 'sv.id', 'c.source_video_id')
-			.where('c.status', 'published').whereNotNull('c.transcript').whereNotNull('c.start_time').whereNotNull('c.end_time').whereNotNull('sv.youtube_video_id')
-			.whereRaw('char_length(c.transcript) BETWEEN 30 AND 140').whereRaw('(c.end_time - c.start_time) BETWEEN 1.5 AND ?', [opts.maxSeconds ?? 14]);
+			.where('c.status', 'published').whereNotNull('c.transcript').whereNotNull('c.start_ms').whereNotNull('c.end_ms').whereNotNull('sv.youtube_video_id')
+			.whereRaw('char_length(c.transcript) BETWEEN 30 AND 140').whereRaw('(c.end_ms - c.start_ms) BETWEEN 1500 AND ?', [(opts.maxSeconds ?? 14) * 1000]);
 		return q;
 	};
 	/** The wanted clips (level, rule clips, not seen); when too few, the same without the narrowing */
@@ -98,7 +98,7 @@ export async function buildGap(db: any, rand: Rand = secureRand, opts: GapOpts =
 	};
 	const narrow = !!(opts.difficulty || opts.ruled || opts.exclude?.length) && Number((await pool(true).count('* as n').first())?.n) >= 5;
 	for (let i = 0; i < 6; i++) {
-		const clip = await pool(narrow).select('c.id', 'c.transcript', 'c.start_time', 'c.end_time', 'sv.youtube_video_id').orderByRaw('random()').first();
+		const clip = await pool(narrow).select('c.id', 'c.transcript', 'c.start_ms', 'c.end_ms', 'sv.youtube_video_id').orderByRaw('random()').first();
 		if (!clip) return null;
 		const words: string[] = String(clip.transcript).match(WORD) || [];
 		if (!words.length) continue;
@@ -113,7 +113,7 @@ export async function buildGap(db: any, rand: Rand = secureRand, opts: GapOpts =
 		const options = shuffle([target, ...picks], rand);
 		const at = String(clip.transcript).indexOf(target);
 		const blank = String(clip.transcript).slice(0, at) + '_____' + String(clip.transcript).slice(at + target.length);
-		return { clip_id: clip.id as string, blank, options, correct: options.indexOf(target), word: target, video_id: clip.youtube_video_id as string, start: Number(clip.start_time), end: Number(clip.end_time) };
+		return { clip_id: clip.id as string, blank, options, correct: options.indexOf(target), word: target, video_id: clip.youtube_video_id as string, start: clip.start_ms / 1000, end: clip.end_ms / 1000 };
 	}
 	return null;
 }

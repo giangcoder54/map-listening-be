@@ -7,6 +7,7 @@
  *
  * Two shapes: pick one of the options, or `typed` = dictation of the missing words of an Intensive sentence (il_trap).
  */
+import { coverOf, type Cover } from '../burnedSubs';
 import { choicesFor, targetOf, type PoolClip } from '../runs';
 import { answerOf } from '../lessons';
 import { normalizeAnswer } from '../../v1/engagementRoutes';
@@ -23,7 +24,7 @@ export class LevelError extends Error {
 
 export type Question = {
 	id: string; family: string
-	video_id: string; start: number; end: number; burned: boolean
+	video_id: string; start: number; end: number; burned: Cover
 	/** Hide just this vocabulary occurrence, independently of the source video's subtitles. */
 	cover_video?: boolean
 	prompt: string; options: { id: string; text: string }[]
@@ -52,7 +53,7 @@ export type Question = {
 	/** `clip`: another video where someone says the phrase, when there is one */
 	/** Fill the gap: the word that goes with the taught one ("___ a deadline": meet), and words that do not */
 	pair?: { before: string; answer: string; after: string; wrong: string[]; tr: string } | null
-	usage?: { en: string; tr: string; clip?: { video_id: string; start: number; end: number; burned: boolean; text: string; tr: string | null } | null }[]
+	usage?: { en: string; tr: string; clip?: { video_id: string; start: number; end: number; burned: Cover; text: string; tr: string | null } | null }[]
 	/** the word's other meanings */
 	more?: { pos: string | null; text: string; en: string | null; example: string | null; tr: string | null }[]
 	/** The meaning in English, shown with the learner's own; null when `meaning` is already the English one */
@@ -104,7 +105,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 		.join('listening_lessons as l', 'l.id', 'c.lesson_id')
 		.join('source_videos as sv', 'sv.id', 'c.source_video_id')
 		.whereIn('c.id', clipIds)
-		.select('c.id', 'c.answer', 'c.transcript', 'c.step', 'c.role', 'c.challenge_mode', 'c.focus_text', 'c.choices', 'c.start_time', 'c.end_time', 'l.text as lesson_text', 'sv.youtube_video_id', 'sv.has_burned_subs',
+		.select('c.id', 'c.answer', 'c.transcript', 'c.step', 'c.role', 'c.challenge_mode', 'c.focus_text', 'c.choices', 'c.start_ms', 'c.end_ms', 'l.text as lesson_text', 'sv.youtube_video_id', 'sv.has_burned_subs', 'sv.burned_subs_band',
 			db.raw('(SELECT json_object_agg(q.lang, q.question ORDER BY q.lang) FROM listening_clip_questions q WHERE q.clip_id = c.id) AS questions'),
 			...(bankRevisions ? [
 				db.raw(`(SELECT jsonb_build_object('clip_id', h.clip_id, 'revision', r.revision, 'content', r.content)
@@ -120,23 +121,23 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 		.join('source_videos as sv', 'sv.id', 'l.source_video_id')
 		.leftJoin('el_segments as g', 'g.id', 'q.segment_id')
 		.whereIn('q.id', elIds)
-		.select('q.id', 'q.lesson_id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'l.title', 'sv.youtube_video_id', 'sv.has_burned_subs',
+		.select('q.id', 'q.lesson_id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'l.title', 'sv.youtube_video_id', 'sv.has_burned_subs', 'sv.burned_subs_band',
 			db.raw('coalesce(g.start_ms, l.start_ms) AS start_ms'), db.raw('coalesce(g.end_ms, l.end_ms) AS end_ms')) : [];
 	const elTr = await translations(db, 'el_translations', [...new Set<string>(el.map((x: any) => x.lesson_id))], lang);
 
 	const ilIds = idsOf('il_gist');
 	const il = ilIds.length ? await db('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id').whereIn('l.id', ilIds)
-		.select('l.id', 'l.title', 'l.gist_prompt', 'l.gist_options', 'l.gist_answer', 'l.gist_explain', 'l.start_ms', 'l.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs') : [];
+		.select('l.id', 'l.title', 'l.gist_prompt', 'l.gist_options', 'l.gist_answer', 'l.gist_explain', 'l.start_ms', 'l.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs', 'sv.burned_subs_band') : [];
 	const ilTr = await translations(db, 'il_translations', il.map((x: any) => x.id), lang);
 
 	const trapIds = idsOf('il_trap');
 	const traps = trapIds.length ? await db('il_sentences_v as s').join('il_lessons as l', 'l.id', 's.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-		.whereIn('s.id', trapIds).select('s.id', 's.text', 's.traps', 's.start_ms', 's.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs') : [];
+		.whereIn('s.id', trapIds).select('s.id', 's.text', 's.traps', 's.start_ms', 's.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs', 'sv.burned_subs_band') : [];
 	const trapBy = new Map<string, any>(traps.map((x: any) => [x.id, x]));
 
 	const testIds = idsOf('test_question');
 	const test = testIds.length ? await db('test_questions as q').join('source_videos as sv', 'sv.id', 'q.source_video_id').whereIn('q.id', testIds)
-		.select('q.id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'q.heard', 'q.start_ms', 'q.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs') : [];
+		.select('q.id', 'q.prompt', 'q.options', 'q.answer', 'q.explain', 'q.heard', 'q.start_ms', 'q.end_ms', 'sv.youtube_video_id', 'sv.has_burned_subs', 'sv.burned_subs_band') : [];
 	const testTr = new Map<string, string>();
 	if (lang !== BASE && test.length) {
 		for (const r of await db('test_question_translations').whereIn('question_id', testIds).where('lang', lang).select('question_id', 'key', 'text')) testTr.set(`${r.question_id}:${r.key}`, r.text);
@@ -167,7 +168,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 				if (revision !== null) bankRevisions.set(item.id, { clip_id: c.id, revision });
 			}
 			out.set(item.id, {
-				...base, video_id: c.youtube_video_id, start: Math.round(c.start_time * 1000), end: Math.round(c.end_time * 1000), burned: !!c.has_burned_subs,
+				...base, video_id: c.youtube_video_id, start: c.start_ms, end: c.end_ms, burned: coverOf(c),
 				prompt, options: choices.map((text, i) => ({ id: `o${i}`, text })), answer_id: `o${right}`,
 				explain: plain(c.transcript) || null, line: plain(c.transcript) || null, title: null,
 			});
@@ -177,7 +178,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 			const t = (key: string, text: string | null) => elTr.get(`${q.lesson_id}:${key}`) ?? text;
 			const options = list(q.options).map((o, i) => ({ id: `o${i}`, text: t(`q:${q.id}:o${i}`, o)! }));
 			out.set(item.id, {
-				...base, video_id: q.youtube_video_id, start: Number(q.start_ms), end: Number(q.end_ms), burned: !!q.has_burned_subs,
+				...base, video_id: q.youtube_video_id, start: Number(q.start_ms), end: Number(q.end_ms), burned: coverOf(q),
 				prompt: t(`q:${q.id}:prompt`, q.prompt)!, options, answer_id: `o${q.answer}`, explain: t(`q:${q.id}:explain`, q.explain), line: null, title: t('title', q.title),
 			});
 		} else if (item.source === 'test_question') {
@@ -185,7 +186,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 			if (!q?.youtube_video_id) continue;
 			const t = (key: string, text: string | null) => testTr.get(`${q.id}:${key}`) ?? text;
 			out.set(item.id, {
-				...base, video_id: q.youtube_video_id, start: q.start_ms, end: q.end_ms, burned: !!q.has_burned_subs,
+				...base, video_id: q.youtube_video_id, start: q.start_ms, end: q.end_ms, burned: coverOf(q),
 				prompt: t('prompt', q.prompt)!, options: list(q.options).map((o, i) => ({ id: `o${i}`, text: t(`o${i}`, o)! })),
 				answer_id: `o${q.answer}`, explain: t('explain', q.explain), line: q.heard, title: null,
 			});
@@ -195,7 +196,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 			const gap = s && trap ? gapOf(String(s.text), String(trap.text)) : null;
 			if (!s?.youtube_video_id || !gap) continue;
 			out.set(item.id, {
-				...base, video_id: s.youtube_video_id, start: s.start_ms, end: s.end_ms, burned: !!s.has_burned_subs,
+				...base, video_id: s.youtube_video_id, start: s.start_ms, end: s.end_ms, burned: coverOf(s),
 				prompt: '', options: [], answer_id: '', typed: gap,
 				// No note: the traps' notes were written from the text, not from the audio, and some are wrong (a word said
 				// clearly "explained" as reduced). They come back once each is checked by ear (web docs/truong-hop-dac-biet-khi-nghe.md)
@@ -206,7 +207,7 @@ export async function questionsOf(db: Db, itemIds: string[], lang: string, bankR
 			if (!l?.youtube_video_id) continue;
 			const t = (key: string, text: string | null) => ilTr.get(`${l.id}:${key}`) ?? text;
 			out.set(item.id, {
-				...base, video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, burned: !!l.has_burned_subs,
+				...base, video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, burned: coverOf(l),
 				prompt: t('gist_prompt', l.gist_prompt)!, options: list(l.gist_options).map((o, i) => ({ id: `o${i}`, text: t(`gist_o${i}`, o)! })),
 				answer_id: `o${l.gist_answer}`, explain: t('gist_explain', l.gist_explain), line: null, title: t('title', l.title),
 			});

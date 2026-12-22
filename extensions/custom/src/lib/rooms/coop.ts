@@ -82,11 +82,11 @@ export async function buildDictation(db: any, userIds: string[], n = COIN.coop.p
 	}
 	if (out.length < n) {
 		const clips = await db('listening_clips as c').join('source_videos as sv', 'sv.id', 'c.source_video_id')
-			.where('c.status', 'published').whereNotNull('c.transcript').whereNotNull('c.start_time').whereNotNull('c.end_time').whereNotNull('sv.youtube_video_id')
-			.whereRaw('char_length(c.transcript) between 25 and 90').whereRaw('(c.end_time - c.start_time) between 1.5 and 8')
+			.where('c.status', 'published').whereNotNull('c.transcript').whereNotNull('c.start_ms').whereNotNull('c.end_ms').whereNotNull('sv.youtube_video_id')
+			.whereRaw('char_length(c.transcript) between 25 and 90').whereRaw('(c.end_ms - c.start_ms) between 1500 and 8000')
 			.modify((q: any) => { if (exclude.length) q.whereNotIn('c.id', exclude); })
-			.select('c.id', 'c.transcript', 'c.start_time', 'c.end_time', 'sv.youtube_video_id').orderByRaw('random()').limit(n);
-		for (const c of clips) if (out.length < n) out.push({ kind: 'dict', source: 'clip', ref_id: c.id, text: String(c.transcript).trim(), video_id: c.youtube_video_id, start: Number(c.start_time), end: Number(c.end_time) });
+			.select('c.id', 'c.transcript', 'c.start_ms', 'c.end_ms', 'sv.youtube_video_id').orderByRaw('random()').limit(n);
+		for (const c of clips) if (out.length < n) out.push({ kind: 'dict', source: 'clip', ref_id: c.id, text: String(c.transcript).trim(), video_id: c.youtube_video_id, start: c.start_ms / 1000, end: c.end_ms / 1000 });
 	}
 	if (out.length < 2) throw new CoopError('NO_QUESTIONS');
 	return out;
@@ -210,16 +210,16 @@ export async function buildCloze(db: any, userIds: string[], n = COIN.coop.quest
 	}
 	if (out.length < n) {
 		const clips = await db('listening_clips as c').join('source_videos as sv', 'sv.id', 'c.source_video_id')
-			.where('c.status', 'published').whereNotNull('c.transcript').whereNotNull('c.answer').whereNotNull('c.start_time').whereNotNull('c.end_time').whereNotNull('sv.youtube_video_id')
-			.whereRaw('char_length(c.transcript) between 15 and 140').whereRaw('(c.end_time - c.start_time) between 1.5 and 9')
+			.where('c.status', 'published').whereNotNull('c.transcript').whereNotNull('c.answer').whereNotNull('c.start_ms').whereNotNull('c.end_ms').whereNotNull('sv.youtube_video_id')
+			.whereRaw('char_length(c.transcript) between 15 and 140').whereRaw('(c.end_ms - c.start_ms) between 1500 and 9000')
 			.modify((q: any) => { if (exclude.length) q.whereNotIn('c.id', exclude); })
-			.select('c.id', 'c.transcript', 'c.answer', 'c.start_time', 'c.end_time', 'sv.youtube_video_id').orderByRaw('random()').limit(60);
+			.select('c.id', 'c.transcript', 'c.answer', 'c.start_ms', 'c.end_ms', 'sv.youtube_video_id').orderByRaw('random()').limit(60);
 		for (const c of clips) {
 			if (out.length >= n) break;
 			const phrase = String(c.answer || '').trim();
 			if (!phrase || words(phrase) > 3) continue;
 			const h = hide(String(c.transcript), phrase);
-			if (h) out.push({ kind: 'cloze', source: 'clip', ref_id: c.id, text: String(c.transcript).trim(), blank: h.blank, answer: h.answer, video_id: c.youtube_video_id, start: Number(c.start_time), end: Number(c.end_time) });
+			if (h) out.push({ kind: 'cloze', source: 'clip', ref_id: c.id, text: String(c.transcript).trim(), blank: h.blank, answer: h.answer, video_id: c.youtube_video_id, start: c.start_ms / 1000, end: c.end_ms / 1000 });
 		}
 	}
 	if (out.length < 3) throw new CoopError('NO_QUESTIONS');

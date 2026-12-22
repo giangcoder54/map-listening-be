@@ -1,0 +1,415 @@
+{
+ "when": "2026-12-22",
+ "runs": 3,
+ "note": "median of 3 runs, sim.sh core, 2 CPUs, 2219 users",
+ "rows": [
+  {
+   "name": "plan a session (first open of the day)",
+   "n": 100,
+   "p50": 304.9,
+   "p95": 429.6,
+   "p99": 469.4,
+   "queries": 211.2,
+   "db_ms": 78,
+   "rows": 2397,
+   "blocks": 17236,
+   "kb": 1.5,
+   "p95_range": [
+    357.3,
+    534.6
+   ],
+   "failed": 0
+  },
+  {
+   "name": "today, new learner",
+   "n": 100,
+   "p50": 16.6,
+   "p95": 21,
+   "p99": 26.4,
+   "queries": 23,
+   "db_ms": 0.5,
+   "rows": 51,
+   "blocks": 87,
+   "kb": 1.6,
+   "p95_10": 271.6,
+   "p95_30": 503.1,
+   "p95_range": [
+    20.6,
+    23.3
+   ],
+   "failed": 0
+  },
+  {
+   "name": "today, long history",
+   "n": 100,
+   "p50": 22.1,
+   "p95": 29.7,
+   "p99": 36.2,
+   "queries": 31,
+   "db_ms": 2.8,
+   "rows": 67,
+   "blocks": 977,
+   "kb": 1.6,
+   "p95_10": 195.4,
+   "p95_30": 558.8,
+   "p95_range": [
+    26,
+    31.2
+   ],
+   "failed": 0
+  },
+  {
+   "name": "session open, new learner",
+   "n": 100,
+   "p50": 16.4,
+   "p95": 18.8,
+   "p99": 25.8,
+   "queries": 6,
+   "db_ms": 6.1,
+   "rows": 22,
+   "blocks": 2686,
+   "kb": 30.3,
+   "p95_10": 160,
+   "p95_30": 627.7,
+   "p95_range": [
+    18.6,
+    27
+   ],
+   "failed": 0
+  },
+  {
+   "name": "session open, long history",
+   "n": 100,
+   "p50": 15.7,
+   "p95": 18.8,
+   "p99": 22.4,
+   "queries": 6,
+   "db_ms": 4.3,
+   "rows": 22,
+   "blocks": 2640,
+   "kb": 43.1,
+   "p95_10": 114.2,
+   "p95_30": 568.4,
+   "p95_range": [
+    17,
+    19.1
+   ],
+   "failed": 0
+  },
+  {
+   "name": "weekly test info",
+   "n": 100,
+   "p50": 17.3,
+   "p95": 23.1,
+   "p99": 24,
+   "queries": 21,
+   "db_ms": 2.7,
+   "rows": 23,
+   "blocks": 797,
+   "kb": 0.2,
+   "p95_10": 115.6,
+   "p95_30": 313.5,
+   "p95_range": [
+    21.2,
+    24.1
+   ],
+   "failed": 0
+  },
+  {
+   "name": "word review, long history",
+   "n": 100,
+   "p50": 52.6,
+   "p95": 69.1,
+   "p99": 71.3,
+   "queries": 56.5,
+   "db_ms": 4.7,
+   "rows": 90,
+   "blocks": 417,
+   "kb": 3.9,
+   "p95_10": 592.4,
+   "p95_30": 1737.6,
+   "p95_range": [
+    67.6,
+    75
+   ],
+   "failed": 0
+  },
+  {
+   "name": "my words, long history",
+   "n": 100,
+   "p50": 35.8,
+   "p95": 45.3,
+   "p99": 50.5,
+   "queries": 5,
+   "db_ms": 28,
+   "rows": 69,
+   "blocks": 4578,
+   "kb": 7.1,
+   "p95_10": 366.2,
+   "p95_30": 958.8,
+   "p95_range": [
+    45,
+    83.9
+   ],
+   "failed": 0
+  },
+  {
+   "name": "intensive lesson",
+   "n": 100,
+   "p50": 7,
+   "p95": 9.4,
+   "p99": 12.5,
+   "queries": 5,
+   "db_ms": 0.2,
+   "rows": 12,
+   "blocks": 87,
+   "kb": 5.1,
+   "p95_10": 56,
+   "p95_30": 151.8,
+   "p95_range": [
+    8.1,
+    10.2
+   ],
+   "failed": 0
+  },
+  {
+   "name": "intensive start",
+   "n": 100,
+   "p50": 14,
+   "p95": 19.2,
+   "p99": 26.8,
+   "queries": 12,
+   "db_ms": 1.7,
+   "rows": 18,
+   "blocks": 172,
+   "kb": 3.7,
+   "p95_10": 101.9,
+   "p95_30": 305.9,
+   "p95_range": [
+    15,
+    23.7
+   ],
+   "failed": 0
+  },
+  {
+   "name": "extensive lesson",
+   "n": 100,
+   "p50": 10.6,
+   "p95": 16.3,
+   "p99": 18.5,
+   "queries": 15,
+   "db_ms": 0.8,
+   "rows": 137,
+   "blocks": 366,
+   "kb": 13.1,
+   "p95_10": 92.9,
+   "p95_30": 299,
+   "p95_range": [
+    12.4,
+    16.5
+   ],
+   "failed": 0
+  },
+  {
+   "name": "extensive start",
+   "n": 100,
+   "p50": 6.3,
+   "p95": 8.7,
+   "p99": 10.2,
+   "queries": 6,
+   "db_ms": 0.3,
+   "rows": 4,
+   "blocks": 15,
+   "kb": 11.5,
+   "p95_10": 55.4,
+   "p95_30": 162.7,
+   "p95_range": [
+    7.9,
+    9.7
+   ],
+   "failed": 0
+  },
+  {
+   "name": "bank list",
+   "n": 100,
+   "p50": 38.3,
+   "p95": 86.1,
+   "p99": 103.8,
+   "queries": 5,
+   "db_ms": 6.2,
+   "rows": 707,
+   "blocks": 2305,
+   "kb": 9.1,
+   "p95_10": 544.7,
+   "p95_30": 2050.2,
+   "p95_range": [
+    61.7,
+    90.9
+   ],
+   "failed": 0
+  },
+  {
+   "name": "look a word up",
+   "n": 100,
+   "p50": 5.4,
+   "p95": 7.9,
+   "p99": 10.9,
+   "queries": 2.2,
+   "db_ms": 0.1,
+   "rows": 3,
+   "blocks": 9,
+   "kb": 0.6,
+   "p95_10": 42.7,
+   "p95_30": 145,
+   "p95_range": [
+    6.4,
+    8.2
+   ],
+   "failed": 9
+  },
+  {
+   "name": "admin words, exact",
+   "n": 30,
+   "p50": 202.8,
+   "p95": 265.7,
+   "p99": 283.7,
+   "queries": 4,
+   "db_ms": 198.8,
+   "rows": 27,
+   "blocks": 22736,
+   "kb": 1.5,
+   "p95_3": 495.7,
+   "p95_range": [
+    225.4,
+    277.9
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin words, part of a word",
+   "n": 30,
+   "p50": 211.2,
+   "p95": 268.5,
+   "p99": 285,
+   "queries": 4,
+   "db_ms": 208.6,
+   "rows": 50,
+   "blocks": 23774,
+   "kb": 5.1,
+   "p95_3": 451.6,
+   "p95_range": [
+    219.1,
+    268.7
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin words, page 200",
+   "n": 30,
+   "p50": 575.6,
+   "p95": 659.4,
+   "p99": 679.1,
+   "queries": 4.1,
+   "db_ms": 574.5,
+   "rows": 50,
+   "blocks": 100564,
+   "kb": 5.1,
+   "p95_3": 1207,
+   "p95_range": [
+    643.4,
+    710.5
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin videos",
+   "n": 30,
+   "p50": 20.4,
+   "p95": 29.6,
+   "p99": 30.4,
+   "queries": 7,
+   "db_ms": 10.7,
+   "rows": 88,
+   "blocks": 1653,
+   "kb": 20.1,
+   "p95_3": 99.2,
+   "p95_range": [
+    20.3,
+    36.6
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin lines of the longest video",
+   "n": 30,
+   "p50": 35.5,
+   "p95": 55.6,
+   "p99": 66.8,
+   "queries": 13,
+   "db_ms": 23.9,
+   "rows": 1710,
+   "blocks": 3293,
+   "kb": 200.3,
+   "p95_3": 105.7,
+   "p95_range": [
+    55,
+    65.3
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin bank questions",
+   "n": 30,
+   "p50": 6.7,
+   "p95": 7.6,
+   "p99": 10.9,
+   "queries": 1,
+   "db_ms": 0.7,
+   "rows": 45,
+   "blocks": 409,
+   "kb": 32.4,
+   "p95_3": 17.5,
+   "p95_range": [
+    7.2,
+    10.1
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin test questions",
+   "n": 30,
+   "p50": 29.7,
+   "p95": 39.5,
+   "p99": 41,
+   "queries": 13,
+   "db_ms": 13.6,
+   "rows": 64,
+   "blocks": 7382,
+   "kb": 14.5,
+   "p95_3": 67.8,
+   "p95_range": [
+    33.7,
+    49.5
+   ],
+   "failed": 0
+  },
+  {
+   "name": "admin reports",
+   "n": 30,
+   "p50": 4.6,
+   "p95": 6.2,
+   "p99": 7.5,
+   "queries": 3,
+   "db_ms": 0.1,
+   "rows": 2,
+   "blocks": 2,
+   "kb": 0.8,
+   "p95_3": 15.8,
+   "p95_range": [
+    5.6,
+    6.8
+   ],
+   "failed": 0
+  }
+ ]
+}

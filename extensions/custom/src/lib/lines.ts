@@ -6,7 +6,7 @@
  * Translations (subtitles) live in video_line_translations, one per line and language: subsOfLines() / putSub().
  */
 import { tokens } from './intensive';
-import { linesIn, type Cue } from './extensive';
+import type { Cue } from './extensive';
 
 /** The standard of a line: easy to read (Extensive) and short enough to type in one listen (Intensive) */
 export const LINE_STD = { words: 18, ms: 7000, minMs: 600 };
@@ -14,6 +14,10 @@ export const LINE_STD = { words: 18, ms: 7000, minMs: 600 };
 export class LineError extends Error {
 	constructor(message: string, public status = 422) { super(message); }
 }
+
+/** The line that says `text` at that time, made when the video has none (line_at, 2027-04-14) */
+export const lineAt = async (db: any, videoId: string, start: number, end: number, text: string): Promise<string> =>
+	(await db.raw('SELECT line_at(?::uuid, ?::int, ?::int, ?::text) AS id', [videoId, start, end, text])).rows[0].id;
 
 export type LineCue = Cue & { id: string };
 export type UsedIn = { kind: 'intensive' | 'extensive' | 'test' | 'diag'; id: string; title: string; status: string };
@@ -27,15 +31,11 @@ export const lineWarnings = (text: string, start: number, end: number): string[]
 	return out;
 };
 
-/** The lines of a video said between from and to (ms), in order. A video with no shared lines yet falls back to its transcript. */
+/** The lines of a video said between from and to (ms), in order. Lines are made when a lesson is (video_lines_fill) or a question needs them (ensure_lines). */
 export async function linesOf(db: any, videoId: string, from = 0, to = 2_147_483_647): Promise<LineCue[]> {
 	const rows = await db('video_lines').select('id', 'text', 'start_ms', 'end_ms')
 		.where({ source_video_id: videoId, kind: 'sentence' }).where('end_ms', '>', from).where('start_ms', '<', to).orderBy('start_ms');
-	if (rows.length) return rows.map((r: any) => ({ id: r.id, text: r.text, start: r.start_ms, end: r.end_ms }));
-	// An empty window on a shared transcript must stay empty, even if the archived transcript has a cue there.
-	const shared = db('video_lines').select('id').where({ source_video_id: videoId, kind: 'sentence' });
-	const v = await db('source_videos').select('transcript').where('id', videoId).whereNotExists(shared).first();
-	return linesIn(v?.transcript, from, to).map((c) => ({ ...c, id: '' }));
+	return rows.map((r: any) => ({ id: r.id, text: r.text, start: r.start_ms, end: r.end_ms }));
 }
 
 /** Some translations mark words to learn (**x**) and notes ({{x}}). Only Extensive colours them; everywhere else strips them */
@@ -211,7 +211,7 @@ export async function saveLineSubtitle(trx: any, id: string, edit: SubtitleEdit,
  * Change a line's English and/or time. In one transaction:
  *  - the traps of every Intensive sentence on it must still be in the new text (else LineError);
  *  - its key words no longer in the text are dropped (returned in `dropped`);
- *  - the Intensive sentences on it get the new text and time, their AI explanations (il_explain) are cleared;
+ *  - the AI explanations (il_explain) of the Intensive sentences on it are cleared;
  *  - its translations become out of date (their source_hash no longer matches), except for the one explicitly saved or confirmed in this transaction;
  *  - `warnings` says what is over the standard, `used_in` where it shows.
  */
@@ -243,7 +243,7 @@ export async function saveLine(db: any, lineId: string, patch: LinePatch, opts: 
 			const keys: string[] = s.key_words || [];
 			const keep = keys.filter((w) => bare.has(w));
 			if (keep.length < keys.length) dropped.push({ lesson: s.title, n: s.n, words: keys.filter((w) => !bare.has(w)) });
-			await trx('il_sentences').where('id', s.id).update({ text, start_ms: start, end_ms: end, key_words: keep });
+			if (keep.length < keys.length) await trx('il_sentences').where('id', s.id).update({ key_words: keep });
 		}
 		if (sentences.length) {
 			if (textChanged) {

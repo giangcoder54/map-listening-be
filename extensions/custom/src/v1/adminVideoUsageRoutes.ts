@@ -38,7 +38,7 @@ export async function usageFacts(database: any, ids: string[]): Promise<Record<s
 				count(*) FILTER (WHERE i.state = 'practice' AND p.pool = 'practice')::int AS practice,
 				count(*) FILTER (WHERE i.state = 'practice' AND p.pool = 'practice' AND ${PLAYABLE})::int AS playable,
 				count(*) FILTER (WHERE i.state = 'practice' AND p.pool = 'practice' AND ${PLAYABLE}
-					AND NOT (i.source = 'clip' AND EXISTS (SELECT 1 FROM daily_hidden_clips h WHERE h.clip_id = i.source_id)))::int AS daily,
+					AND EXISTS (SELECT 1 FROM daily_learn_items d WHERE d.id = i.id))::int AS daily,
 				count(*) FILTER (WHERE i.state = 'test')::int AS test_items
 			FROM learn_items i JOIN learn_passages p ON p.id = i.passage_id
 			WHERE i.active AND p.source_video_id IN (${mark}) GROUP BY 1`, ids),
@@ -56,7 +56,7 @@ export async function usageFacts(database: any, ids: string[]): Promise<Record<s
 
 /**
  * Where learners meet a video and why not, from the same rules the selection code uses: an item is served when it is active,
- * state 'practice', in the practice pool, PLAYABLE (lib/level/playable.ts) and, for a clip, not hidden from daily.
+ * state 'practice', in the practice pool, PLAYABLE (lib/level/playable.ts) and, for a clip, not hidden from daily; a rule that needs it also waits for a listening check (view daily_learn_items).
  * `block` is the first thing that stops the video everywhere (transcript), `why` the filter key of the first reason.
  */
 export function reasonsOf(f: Facts): { reasons: Reason[]; summary: string; why: string | null; on: number } {
@@ -76,7 +76,7 @@ export function reasonsOf(f: Facts): { reasons: Reason[]; summary: string; why: 
 		: !f.clips && !f.practice ? 'chưa có đoạn nghe hay câu hỏi luyện'
 		: !f.practice ? 'chưa có câu nào ở trạng thái luyện'
 		: !f.playable ? `${f.practice} câu chưa đủ điều kiện (đoạn nghe thiếu đáp án sai, hoặc câu Extensive không gắn một đoạn)`
-		: !f.daily ? `${f.clips_hidden_daily} đoạn bị ẩn khỏi hằng ngày` : `${f.daily} câu đang luyện`;
+		: !f.daily ? (f.clips_hidden_daily ? `${f.clips_hidden_daily} đoạn bị ẩn khỏi hằng ngày` : 'câu đang chờ nghe duyệt âm') : `${f.daily} câu đang luyện`;
 	add('daily', 'Hằng ngày', !asTest && !block && f.daily > 0, false, dailyWhy, f.daily ? undefined : bank);
 	add('bank', 'Kho bài tập', f.bank === 'published', false, f.bank === 'published' ? 'bài kho đã xuất bản' : f.bank ? 'bài kho còn nháp' : 'chưa tạo bài kho', bank);
 	add('intensive', 'Intensive', f.il_live > 0, false, f.il_live ? `${f.il_live} bài đã xuất bản` : f.il ? `${f.il} bài còn nháp` : 'chưa có bài', '/admin/library?tab=intensive');
@@ -94,13 +94,31 @@ export function reasonsOf(f: Facts): { reasons: Reason[]; summary: string; why: 
 export function registerAdminVideoUsageRoutes(router: any, context: any) {
 	const { database, logger } = context;
 
+	/** Subtitles drawn into the picture: { has: boolean, band: percent of the height from the bottom | null = the whole picture }.
+	 *  A fact about the video, so every lesson, clip and question cut from it follows. */
+	router.put('/admin/library/videos/:id/burned-subs', async (req: any, res: any) => {
+		if (!isStaff(req.accountability)) return res.status(403).json({ success: false, message: 'Admins and editors only' });
+		const id = String(req.params.id), { has, band } = req.body || {};
+		if (!UUID.test(id)) return res.status(404).json({ success: false, message: 'Không có video này' });
+		if (typeof has !== 'boolean' || (has && band != null && !(Number.isInteger(band) && band >= 10 && band <= 60)))
+			return res.status(422).json({ success: false, message: 'Dải che phải từ 10% đến 60% chiều cao hình' });
+		try {
+			const n = await database('source_videos').where('id', id).update({ has_burned_subs: has, burned_subs_band: has ? band ?? null : null });
+			if (!n) return res.status(404).json({ success: false, message: 'Không có video này' });
+			return res.json({ success: true });
+		} catch (e: any) {
+			logger.error(`[video burned subs] ${e?.message}`);
+			return res.status(500).json({ success: false, message: 'Server error' });
+		}
+	});
+
 	router.get('/admin/library/videos/:id/usage', async (req: any, res: any) => {
 		if (!isStaff(req.accountability)) return res.status(403).json({ success: false, message: 'Admins and editors only' });
 		const id = String(req.params.id);
 		if (!UUID.test(id)) return res.status(404).json({ success: false, message: 'Không có video này' });
 		try {
 			const head = (await database.raw(`
-				SELECT v.id, v.youtube_video_id, v.title, v.channel_name, v.thumbnail_url, v.transcript_kind, v.transcript_lang,
+				SELECT v.id, v.youtube_video_id, v.title, v.channel_name, v.thumbnail_url, v.transcript_kind, v.transcript_lang, v.has_burned_subs, v.burned_subs_band,
 					t.duration_s, t.wpm, t.broken, ct.accent, p.pool,
 					${EFFECTIVE.topic} AS topic, ${EFFECTIVE.type} AS type, ${EFFECTIVE.level} AS level
 				FROM source_videos v
@@ -161,7 +179,7 @@ export function registerAdminVideoUsageRoutes(router: any, context: any) {
 			const of = (s: string) => learn.filter((x) => x.source === s).map((x) => x.source_id);
 			const [elQ, ilS, tqQ, clipQ, wordQ] = await Promise.all([
 				database('el_questions').whereIn('id', of('el_question')).select('id', 'prompt'),
-				database('il_sentences').whereIn('id', of('il_trap')).select('id', 'text'),
+				database('il_sentences_v').whereIn('id', of('il_trap')).select('id', 'text'),
 				database('test_questions').whereIn('id', of('test_question')).select('id', 'prompt'),
 				database('listening_clips').whereIn('id', of('clip')).select('id', 'answer'),
 				database('lex_occurrences as o').join('lex_entries as e', 'e.id', 'o.entry_id').whereNotNull('o.sense_id')

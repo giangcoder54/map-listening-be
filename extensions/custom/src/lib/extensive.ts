@@ -25,15 +25,6 @@ export const PLACEMENT_LEVEL: Record<string, number> = { A2: 2, B1: 4, B2: 6, C1
 
 export type Cue = { text: string; start: number; end: number };
 
-/** Transcript lines inside [from, to] ms, cleaned for subtitles */
-export function linesIn(transcript: unknown, from: number, to: number): Cue[] {
-	const list = Array.isArray(transcript) ? transcript : [];
-	return list
-		.filter((c: any) => Number(c?.end) > from && Number(c?.start) < to)
-		.map((c: any) => ({ text: String(c.text || '').replace(/\s+/g, ' ').trim(), start: Number(c.start), end: Number(c.end) }))
-		.filter((c) => c.text);
-}
-
 export const isGood = (ratio: number) => ratio >= EL.goodRatio;
 export const isBad = (ratio: number) => ratio < EL.badRatio;
 

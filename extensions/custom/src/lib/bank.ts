@@ -28,7 +28,7 @@ export const BANK = {
  */
 export const CLIP_FILTER = `
 	c.status = 'published' AND c.role IS NOT NULL AND c.role <> 'trap'
-	AND c.start_time IS NOT NULL AND c.end_time IS NOT NULL AND sv.youtube_video_id IS NOT NULL
+	AND c.start_ms IS NOT NULL AND c.end_ms IS NOT NULL AND sv.youtube_video_id IS NOT NULL
 	AND (nullif(trim(c.answer), '') IS NOT NULL OR c.transcript ~ '\\[[^\\]]+\\]')
 	AND l.status = 'published' AND (l.kind IN ('challenge', 'bank') OR s.status = 'published')
 	AND NOT EXISTS (SELECT 1 FROM listening_challenges ch WHERE ch.lesson_id = l.id AND (ch.status <> 'published' OR ch.ends_at > now()))
@@ -71,7 +71,7 @@ export async function loadBankItems(db: any, where: { clipId?: string } = {}): P
 		JOIN listening_skills s ON s.id = l.skill_id
 		WHERE p.status = 'published' AND ${CLIP_FILTER}
 			AND NOT EXISTS (SELECT 1 FROM practice_hidden_clips h WHERE h.clip_id = c.id)
-		ORDER BY p.sort, p.id, c.start_time, c.id`);
+		ORDER BY p.sort, p.id, c.start_ms, c.id`);
 	const all: BankItem[] = rows.filter(askable).map(({ answer, focus_text, transcript, lesson_text, has_question, ...r }: any, i: number) => ({ ...r, n: i + 1, difficulty: Math.min(3, Math.max(1, Number(r.difficulty) || 2)) as 1 | 2 | 3 }));
 	return where.clipId ? all.filter((it) => it.id === where.clipId) : all;
 }

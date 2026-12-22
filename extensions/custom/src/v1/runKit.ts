@@ -173,13 +173,13 @@ export async function poolsOf(database: any, g: LessonGraph, lessonIds: string[]
 export async function contrastOf(database: any, clipRow: any, trap: boolean, upcoming: string[] = []) {
 	const row = await database('listening_clips as c')
 		.join('source_videos as sv', 'sv.id', 'c.source_video_id')
-		.select('c.id', 'c.role', 'c.transcript', 'c.start_time', 'c.end_time', 'c.playback_rate', 'sv.youtube_video_id', 'sv.thumbnail_url')
+		.select('c.id', 'c.role', 'c.transcript', 'c.start_ms', 'c.end_ms', 'c.playback_rate', 'sv.youtube_video_id', 'sv.thumbnail_url')
 		.where({ 'c.lesson_id': clipRow.lesson_id, 'c.status': 'published' })
 		.whereIn('c.role', trap ? ['core', 'pool'] : ['trap'])
 		.whereNot('c.id', clipRow.id)
 		// A clip still to come in this run would be heard, and read, before it is asked
 		.whereNotIn('c.id', upcoming)
-		.whereNotNull('c.start_time').whereNotNull('c.end_time').whereNotNull('sv.youtube_video_id')
+		.whereNotNull('c.start_ms').whereNotNull('c.end_ms').whereNotNull('sv.youtube_video_id')
 		.orderByRaw(`CASE c.role WHEN 'core' THEN 0 ELSE 1 END, random()`)
 		.first();
 	if (!row) return null;
@@ -189,8 +189,8 @@ export async function contrastOf(database: any, clipRow: any, trap: boolean, upc
 		trap: row.role === 'trap',
 		/** The line said, the part with the rule in [brackets] */
 		transcript: transcript || null,
-		start_time: Number(row.start_time),
-		end_time: Number(row.end_time),
+		start_time: row.start_ms / 1000,
+		end_time: row.end_ms / 1000,
 		rate: Number(row.playback_rate) || null,
 		video: { youtube_video_id: row.youtube_video_id, thumbnail_url: row.thumbnail_url },
 	};

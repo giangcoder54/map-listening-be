@@ -39,9 +39,9 @@ export const levelOf = (score: number, type?: string | null) => {
 	return 1 + CUTS.filter((c) => s >= c).length;
 };
 
-/** SQL for the effective value: manual -> ai -> channel default */
+/** SQL for the effective value: manual -> ai -> channel default. The topic's rule is the database function (migration 2027-04-12) */
 export const EFFECTIVE = {
-	topic: 'coalesce(t.topic, CASE WHEN ct.apply_all THEN ct.topic END, t.ai_topic, ct.topic)',
+	topic: 'effective_topic(t.topic, ct.apply_all, ct.topic, t.ai_topic)',
 	type: 'coalesce(t.content_type, CASE WHEN ct.apply_all THEN ct.content_type END, t.ai_content_type, ct.content_type)',
 	level: 'coalesce(t.level_manual, t.level)',
 };

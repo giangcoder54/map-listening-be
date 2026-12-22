@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Cover } from './burnedSubs';
 import type { Trap } from './intensive';
 
 export type IlDeliveredSentence = {
@@ -21,7 +22,7 @@ export type IlDeliveredContent = {
     video_id: string;
     start: number;
     end: number;
-    burned_subs: boolean;
+    burned_subs: Cover;
     gist: { prompt: string | null; options: string[]; answer: number; explain: string | null; sentences: number[] };
     sentences: IlDeliveredSentence[];
     lesson?: { accent: string | null; level9: number | null };

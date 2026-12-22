@@ -143,7 +143,7 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return bad(res, 'Bad id');
 		const l = await database('el_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.transcript_kind')
+			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.transcript_kind', 'sv.has_burned_subs', 'sv.burned_subs_band')
 			.where('l.id', id).first();
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
 		const [segments, questions, stats, vocab, notes, spares] = await Promise.all([

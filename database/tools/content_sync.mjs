@@ -21,14 +21,17 @@ import { fileURLToPath } from 'node:url'
 // Content only, parents before children. Never learner activity, accounts, orders or Kim cương.
 // Left out on purpose: xu_packs (local holds Polar sandbox ids), dyk_schedule (the server picks its own days).
 const TABLES = [
+	'video_topics', 'video_topic_translations', 'channel_tags',
 	'source_videos', 'video_tags', 'video_lines', 'video_lines_partial', 'video_line_translations',
 	'listening_groups', 'listening_groups_translations', 'listening_skills', 'listening_skills_translations',
 	'listening_lessons', 'listening_lessons_translations', 'listening_clips', 'listening_clip_lines',
-	'el_lessons', 'el_segments', 'el_questions', 'el_notes', 'el_vocab', 'el_translations', 'el_line_subs',
+	'el_lessons', 'el_segments', 'el_questions', 'el_notes', 'el_vocab', 'el_translations', 'el_spare_questions',
 	'il_lessons', 'il_sentences', 'il_translations', 'il_vocab',
 	'phrases', 'phrases_translations', 'phrase_clips', 'practice_videos',
 	// Where each question's answer is spoken (2027-03-05): lines first, then the questions that point at them
 	'question_lines',
+	// Questions a person listened to (2027-04-11)
+	'sound_checks',
 	'review_quotes', 'review_quote_translations', 'dyk_cards', 'dyk_translations',
 	// Level system content (2026-12-12): questions of the listening / weekly test, clip questions, clips hidden from the bank
 	'listening_clip_questions', 'practice_hidden_clips', 'test_questions', 'test_question_translations',

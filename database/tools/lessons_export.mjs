@@ -23,7 +23,7 @@ const where = since ? `date_created >= '${since}'` : `id in (${args.map(quote).j
 
 // Parents before children
 const FEATURES = [
-	{ table: 'el_lessons', children: ['el_segments', 'el_questions', 'el_spare_questions', 'el_vocab', 'el_notes', 'el_translations', 'el_line_subs'] },
+	{ table: 'el_lessons', children: ['el_segments', 'el_questions', 'el_spare_questions', 'el_vocab', 'el_notes', 'el_translations'] },
 	{ table: 'il_lessons', children: ['il_sentences', 'il_vocab', 'il_translations'] },
 ]
 

@@ -1,0 +1,390 @@
+{
+ "when": "2026-12-22T05:07:59.325Z",
+ "rows": [
+  {
+   "phase": "1",
+   "code": "T01",
+   "what": "video không có dòng câu",
+   "n": 2197,
+   "goal": "-"
+  },
+  {
+   "phase": "1",
+   "code": "T02",
+   "what": "bài Extensive đã phát hành còn đọc JSON vì đoạn chưa có dòng",
+   "n": 7,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T03",
+   "what": "clip đang phát hành không gắn dòng nào",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T04",
+   "what": "câu Intensive không gắn dòng",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T05",
+   "what": "câu Intensive có lời khác dòng của nó",
+   "n": 8,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T06",
+   "what": "câu Intensive có mốc khác dòng của nó",
+   "n": 30,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T07",
+   "what": "câu Intensive gắn dòng của video khác",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T08",
+   "what": "dòng câu có mốc sai hoặc lời trống",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T09",
+   "what": "cặp dòng câu cùng video, cùng mốc đầu",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "T10",
+   "what": "clip có mốc sai (cuối không sau đầu)",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "S01",
+   "what": "dòng phụ đề trong el_line_subs",
+   "n": 13652,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "S02",
+   "what": "phụ đề el_line_subs khác bản dùng chung",
+   "n": 1441,
+   "goal": "-"
+  },
+  {
+   "phase": "1",
+   "code": "S03",
+   "what": "phụ đề el_line_subs chưa có bản dùng chung",
+   "n": 16,
+   "goal": "0"
+  },
+  {
+   "phase": "1",
+   "code": "S04",
+   "what": "bản dịch dòng đã cũ so với lời",
+   "n": 0,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W01",
+   "what": "nghĩa chưa ai duyệt",
+   "n": 13491,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W02",
+   "what": "mục từ chưa có CEFR",
+   "n": 684,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W03",
+   "what": "mục từ chưa có IPA Mỹ",
+   "n": 1610,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W04",
+   "what": "mục từ không có nghĩa",
+   "n": 285,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W05",
+   "what": "ví dụ trỏ nghĩa của mục từ khác",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "2",
+   "code": "W06",
+   "what": "ví dụ mất chủ (bài, câu, clip không còn)",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "2",
+   "code": "W07",
+   "what": "từ của bài Extensive (el_vocab)",
+   "n": 1509,
+   "goal": "0"
+  },
+  {
+   "phase": "2",
+   "code": "W08",
+   "what": "  trong đó bài đã gắn sẵn đúng một nghĩa trong kho",
+   "n": 1291,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W09",
+   "what": "  trong đó không có trong kho",
+   "n": 120,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W10",
+   "what": "từ của bài Intensive (il_vocab)",
+   "n": 991,
+   "goal": "0"
+  },
+  {
+   "phase": "2",
+   "code": "W11",
+   "what": "  trong đó khớp đúng một nghĩa",
+   "n": 120,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W12",
+   "what": "  trong đó không có trong kho",
+   "n": 760,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "W13",
+   "what": "từ vừa có trong kho vừa có trong từ điển rộng",
+   "n": 7729,
+   "goal": "-"
+  },
+  {
+   "phase": "2",
+   "code": "P01",
+   "what": "cụm Phrase Lab chưa có trong kho",
+   "n": 13,
+   "goal": "0"
+  },
+  {
+   "phase": "3",
+   "code": "Q01",
+   "what": "câu trong learn_items mất nguồn",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "3",
+   "code": "Q02",
+   "what": "câu bẫy lấy chữ làm khóa",
+   "n": 1854,
+   "goal": "-"
+  },
+  {
+   "phase": "3",
+   "code": "Q03",
+   "what": "câu Extensive chưa chỉ dòng chứa đáp án",
+   "n": 38,
+   "goal": "0"
+  },
+  {
+   "phase": "3",
+   "code": "Q04",
+   "what": "clip dừng Hằng ngày bằng cờ riêng",
+   "n": 4,
+   "goal": "0"
+  },
+  {
+   "phase": "3",
+   "code": "Q05",
+   "what": "clip dừng ở Kho bằng cờ riêng",
+   "n": 152,
+   "goal": "0"
+  },
+  {
+   "phase": "3",
+   "code": "Q06",
+   "what": "câu clip bị dừng bằng state = retired",
+   "n": 113,
+   "goal": "-"
+  },
+  {
+   "phase": "3",
+   "code": "Q07",
+   "what": "video vừa dùng để thi vừa dùng để luyện",
+   "n": 53,
+   "goal": "0"
+  },
+  {
+   "phase": "3",
+   "code": "Q08",
+   "what": "  trong đó thuộc đề đầu vào đang phát hành",
+   "n": 41,
+   "goal": "0"
+  },
+  {
+   "phase": "4",
+   "code": "D01",
+   "what": "lượt Extensive đang mở chưa ghim nội dung",
+   "n": 10,
+   "goal": "0"
+  },
+  {
+   "phase": "4",
+   "code": "D02",
+   "what": "lượt Intensive đang mở chưa ghim nội dung",
+   "n": 4,
+   "goal": "0"
+  },
+  {
+   "phase": "4",
+   "code": "D03",
+   "what": "buổi đang mở chưa ghim nội dung",
+   "n": 34,
+   "goal": "0"
+  },
+  {
+   "phase": "4",
+   "code": "D04",
+   "what": "bài thi đang mở chưa ghim đề",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "4",
+   "code": "R01",
+   "what": "báo cáo còn trong review_issues",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "5",
+   "code": "U01",
+   "what": "từ đã lưu chưa có nghĩa rõ (user_words chưa có sense_id)",
+   "n": 58,
+   "goal": "-"
+  },
+  {
+   "phase": "5",
+   "code": "U02",
+   "what": "lịch ôn thứ hai (learner_sense_reviews)",
+   "n": 15,
+   "goal": "0"
+  },
+  {
+   "phase": "5",
+   "code": "U03",
+   "what": "  trong đó đã có thẻ FSRS",
+   "n": 0,
+   "goal": "-"
+  },
+  {
+   "phase": "5",
+   "code": "U04",
+   "what": "thẻ ôn từ mất từ",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "5",
+   "code": "U05",
+   "what": "từ tự khai đã biết, khóa theo mục từ (lex_known)",
+   "n": 29,
+   "goal": "0"
+  },
+  {
+   "phase": "5",
+   "code": "U06",
+   "what": "  trong đó mục từ có đúng một nghĩa",
+   "n": 5,
+   "goal": "-"
+  },
+  {
+   "phase": "5",
+   "code": "U07",
+   "what": "từ lưu ở bảng cũ (user_lex, el_saved_words)",
+   "n": 5,
+   "goal": "0"
+  },
+  {
+   "phase": "5",
+   "code": "L01",
+   "what": "người chỉ có Level ở el_levels",
+   "n": 13,
+   "goal": "0"
+  },
+  {
+   "phase": "5",
+   "code": "L02",
+   "what": "người còn kết quả xếp lớp cũ",
+   "n": 0,
+   "goal": "0"
+  },
+  {
+   "phase": "6",
+   "code": "C01",
+   "what": "câu đang luyện dựa trên dòng chưa người nào duyệt",
+   "n": 2283,
+   "goal": "-"
+  },
+  {
+   "phase": "6",
+   "code": "C02",
+   "what": "câu đang luyện chưa người nào duyệt",
+   "n": 4269,
+   "goal": "-"
+  },
+  {
+   "phase": "6",
+   "code": "C03",
+   "what": "câu có từ 10 lượt trả lời trở lên (đủ để xét độ khó)",
+   "n": 0,
+   "goal": "-"
+  },
+  {
+   "phase": "6",
+   "code": "C04",
+   "what": "câu đã nghe duyệt âm",
+   "n": 0,
+   "goal": "-"
+  },
+  {
+   "phase": "6",
+   "code": "C05",
+   "what": "video chưa có chủ đề",
+   "n": 139,
+   "goal": "-"
+  }
+ ]
+}

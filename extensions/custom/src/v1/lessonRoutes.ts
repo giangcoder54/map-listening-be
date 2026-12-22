@@ -27,17 +27,12 @@ export async function readClips(database: any, lessonIds: string[]) {
 		.leftJoin('source_videos as sv', 'sv.id', 'c.source_video_id')
 		.select(
 			'c.id', 'c.lesson_id', 'c.step', 'c.role', 'c.focus_text', 'c.difficulty', 'c.sort', 'c.challenge_mode', 'c.answer', 'c.transcript',
-			'c.start_time', 'c.end_time', 'c.explanation_en', 'c.explanation_vi', 'c.playback_rate', 'c.sounds_like',
+			'c.start_ms', 'c.end_ms', 'c.explanation_en', 'c.explanation_vi', 'c.playback_rate', 'c.sounds_like',
 			'c.explanation_image', 'c.explanation_video', 'c.answer_format', 'c.choices', 'c.accept_also', 'c.star_on', 'c.star_win', 'c.star_lose',
 			'sv.id as video_id', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.thumbnail_url',
 			'c.cues',
 			// A clip asked as a listening question, per language (listening_clip_questions)
 			database.raw(`(SELECT json_object_agg(q.lang, q.question) FROM listening_clip_questions q WHERE q.clip_id = c.id) AS questions`),
-			// Clips saved before cues: the lines of the video's transcript (ms) said in the segment
-			database.raw(`CASE WHEN c.cues IS NULL AND jsonb_typeof(sv.transcript) = 'array' AND c.start_time IS NOT NULL AND c.end_time IS NOT NULL
-				THEN jsonb_path_query_array(sv.transcript, ?::jsonpath,
-					jsonb_build_object('s', c.start_time::numeric * 1000 + 50, 'e', c.end_time::numeric * 1000 - 50)) END AS source_lines`,
-			['$[*] ? (@.end > $s && @.start < $e)']),
 		)
 		.whereIn('c.lesson_id', lessonIds)
 		.whereNotNull('c.role')
@@ -69,11 +64,12 @@ export function clipOut(row: any, lessonText: string, mode: ReturnType<LessonGra
 		// Image / video of its explanation; null = the lesson's
 		media: mediaOf(row),
 		transcript: row.transcript,
-		start_time: row.start_time,
-		end_time: row.end_time,
-		// Subtitle lines; else (older clips) the video's lines, which the page lays the transcript on
+		// Kept in ms; the players (and the installed apps) work in seconds
+		start_time: row.start_ms == null ? null : row.start_ms / 1000,
+		end_time: row.end_ms == null ? null : row.end_ms / 1000,
+		// Subtitle lines; null = the transcript is one line
 		cues,
-		lines: cues ? null : sourceLines(row.source_lines),
+		lines: null,
 		translations: clipTranslations(row),
 		// How the phrase sounds here ("o-fyu-GO"); null = none
 		sounds_like: String(row.sounds_like ?? '').trim() || null,
@@ -122,23 +118,14 @@ export async function lessonMedia(database: any, lessonIds: string[]) {
 	return map;
 }
 
-/** Saved subtitle lines [{ start (s), text }]; null when there are fewer than two */
+/** Saved subtitle lines [{ start_ms, text }] as the player takes them, [{ start (s), text }]; null when there are fewer than two */
 function cuesOf(value: unknown): { start: number; text: string }[] | null {
 	const list = typeof value === 'string' ? safeJson(value) : value;
 	if (!Array.isArray(list)) return null;
 	const cues = list
-		.map((c: any) => ({ start: Number(c?.start), text: String(c?.text ?? '').trim() }))
+		.map((c: any) => ({ start: Number(c?.start_ms ?? NaN) / 1000, text: String(c?.text ?? '').trim() }))
 		.filter((c) => Number.isFinite(c.start) && c.text);
 	return cues.length > 1 ? cues : null;
-}
-
-/** Lines of the video's transcript in the segment, in seconds */
-function sourceLines(value: unknown): { start: number; text: string }[] | null {
-	const list = typeof value === 'string' ? safeJson(value) : value;
-	if (!Array.isArray(list) || list.length < 2) return null;
-	return list
-		.map((l: any) => ({ start: Math.round(Number(l?.start) / 100) / 10, text: String(l?.text ?? '').trim() }))
-		.filter((l) => Number.isFinite(l.start) && l.text);
 }
 
 function safeJson(text: string) {

@@ -31,7 +31,7 @@ test('Intensive evidence credits the passage the learner was given, not the pass
         await trx('source_videos').insert({ id: video, youtube_video_id: 'abcdefghijk' });
         await trx('il_lessons').insert({ id: lesson, source_video_id: video, status: 'published', start_ms: 1000, end_ms: 3000, is_premium: false, gist_prompt: 'q', gist_options: JSON.stringify(['a', 'b']), gist_answer: 0 });
         await trx('video_lines').insert({ id: line, source_video_id: video, kind: 'sentence', start_ms: 1000, end_ms: 3000, text: 'The keys are on the desk.' });
-        await trx('il_sentences').insert({ id: sentence, lesson_id: lesson, line_id: line, n: 1, start_ms: 1000, end_ms: 3000, text: 'The keys are on the desk.', traps: JSON.stringify([trap]) });
+        await trx('il_sentences').insert({ id: sentence, lesson_id: lesson, line_id: line, n: 1, traps: JSON.stringify([trap]) });
         await trx('il_attempts').insert([{ id: attempt, user_id: user, lesson_id: lesson, seq: 1, gist_right: true }, { id: legacy, user_id: user, lesson_id: lesson, seq: 2, gist_right: true }]);
         const content: IlDeliveredContent = {
             video_id: 'abcdefghijk', start: 1000, end: 3000, burned_subs: false, lesson: { accent: 'us', level9: 3 },

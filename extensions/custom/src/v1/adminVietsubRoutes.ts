@@ -9,15 +9,15 @@
  *   POST /admin/subs/translate              { lang, lines: [english], focus? } -> { tr: [translation] }
  *                                            with `focus` (the clip's answer) the AI bolds its meaning as **…**
  *                                            by the AI (lib/ai.ts), nothing saved
- *   PUT  /admin/clips/:id/subs              { lang, lines: [{ start, end, text, tr, origin }] }
- *                                            the clip's lines become these (a line of the same
- *                                            video with the same words within 4 s is reused,
- *                                            else a new one), and their translations are saved.
+ *   PUT  /admin/clips/:id/subs              { lang, lines: [{ text, tr, origin }] }
+ *                                            saves the translations of the clip's lines. The lines themselves are made by the
+ *                                            database from the clip's words; other words here = 409.
  *                                            An empty `tr` leaves the line's translation as it is.
  */
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { aiConfigured, aiJson } from '../lib/ai';
+import { putSub } from '../lib/lines';
 
 const LANG_NAME: Record<string, string> = { vi: 'Vietnamese', th: 'Thai', id: 'Indonesian', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', es: 'Spanish', fr: 'French' };
 /** The words as stored: no [brackets], no ">>" turn marks, single spaces */
@@ -92,16 +92,7 @@ export function registerAdminVietsubRoutes(router: any, context: any) {
 		const origin = req.body?.origin === 'ai' ? 'ai' : 'human';
 		const rows = await database('listening_clip_lines').select('line_id').where('clip_id', req.params.id).orderBy('sort');
 		if (rows.length !== tr.length) return res.status(409).json({ success: false, message: 'The clip has changed, reload it' });
-		for (const [i, r] of rows.entries()) {
-			if (!tr[i]) continue;
-			await database.raw(
-				`INSERT INTO video_line_translations (line_id, languages_code, text, source_hash, origin)
-				 SELECT ?::uuid, ?::varchar, ?::text, md5(text), ?::varchar FROM video_lines WHERE id = ?::uuid
-				 ON CONFLICT (line_id, languages_code) DO UPDATE SET text = EXCLUDED.text, source_hash = EXCLUDED.source_hash,
-				 	origin = EXCLUDED.origin, date_updated = now()`,
-				[r.line_id, lang, tr[i], origin, r.line_id],
-			);
-		}
+		for (const [i, r] of rows.entries()) if (tr[i]) await putSub(database, r.line_id, lang, tr[i], origin);
 		return res.json({ success: true });
 	}));
 
@@ -113,36 +104,19 @@ export function registerAdminVietsubRoutes(router: any, context: any) {
 			text: clean(l?.text),
 			tr: String(l?.tr ?? '').replace(/\s+/g, ' ').trim().slice(0, 500),
 			origin: l?.origin === 'ai' ? 'ai' : 'human',
-			startMs: Math.max(0, Math.round(Number(l?.start) * 1000) || 0),
-			endMs: Math.max(0, Math.round(Number(l?.end) * 1000) || 0),
 		})).filter((l: any) => l.text);
 		const clip = await database('listening_clips').select('id', 'source_video_id').where('id', req.params.id).first();
 		if (!clip?.source_video_id) return res.status(404).json({ success: false, message: 'Clip not found' });
 
-		await database.transaction(async (trx: any) => {
-			const have = await trx('video_lines').select('id', 'text', 'start_ms').where({ source_video_id: clip.source_video_id, kind: 'caption' });
-			await trx('listening_clip_lines').where('clip_id', clip.id).del();
-			for (const [sort, l] of given.entries()) {
-				const n = norm(l.text);
-				let line = have.find((h: any) => norm(h.text) === n && Math.abs(Number(h.start_ms) - l.startMs) <= 4000);
-				if (!line) {
-					[line] = await trx('video_lines').insert({
-						source_video_id: clip.source_video_id, start_ms: l.startMs, end_ms: Math.max(l.endMs, l.startMs + 100), text: l.text, origin: 'edit',
-					}).returning(['id', 'text', 'start_ms']);
-					have.push(line);
-				}
-				await trx('listening_clip_lines').insert({ clip_id: clip.id, line_id: line.id, sort, partial: false });
-				if (l.tr) {
-					await trx.raw(
-						`INSERT INTO video_line_translations (line_id, languages_code, text, source_hash, origin)
-						 SELECT ?::uuid, ?::varchar, ?::text, md5(text), ?::varchar FROM video_lines WHERE id = ?::uuid
-						 ON CONFLICT (line_id, languages_code) DO UPDATE SET text = EXCLUDED.text, source_hash = EXCLUDED.source_hash,
-						 	origin = EXCLUDED.origin, date_updated = now()`,
-						[line.id, lang, l.tr, l.origin, line.id],
-					);
-				}
-			}
+		// The clip's own words make its lines (database: clip_lines_sync); only their translations are written here
+		const done = await database.transaction(async (trx: any) => {
+			await trx.raw('SELECT clip_lines_sync(?::uuid, true)', [clip.id]);
+			const lines = await trx('listening_clip_lines as cl').join('video_lines as vl', 'vl.id', 'cl.line_id').where('cl.clip_id', clip.id).orderBy('cl.sort').select('vl.id', 'vl.text');
+			if (lines.length !== given.length || lines.some((l: any, i: number) => norm(l.text) !== norm(given[i].text))) return false;
+			for (const [i, l] of lines.entries()) if (given[i].tr) await putSub(trx, l.id, lang, given[i].tr, given[i].origin);
+			return true;
 		});
+		if (!done) return res.status(409).json({ success: false, message: 'Lời của clip đã khác, tải lại trang rồi dịch' });
 		return res.json({ success: true, data: { lines: given.length } });
 	}));
 }

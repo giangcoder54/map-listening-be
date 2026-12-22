@@ -265,8 +265,9 @@ async function pickMain(db: Db, userId: string, level: number, families: string[
 	if (format === 'F2' || format === 'F3') return keep((fit?.on ? byFit(list, fit, rules).map((x) => x.c) : list).filter((c) => taken.add(c)).slice(0, n).map((c) => c.id));
 	const byVideo = new Map<string, Picked[]>();
 	for (const c of list) byVideo.set(c.video, [...(byVideo.get(c.video) ?? []), c]);
-	// a video with enough questions first; among those, the one whose questions fit best on average
-	const miss = (g: Picked[]) => (pOfC.size ? g.reduce((s, c) => s + Math.abs((pOfC.get(c.id) ?? fit!.target) - fit!.target), 0) / g.length : 0);
+	// a video with enough questions first; among those, the one whose questions fit best on average (a favourite topic
+	// may be further off by fit_topic_boost)
+	const miss = (g: Picked[]) => (pOfC.size ? g.reduce((s, c) => s + Math.abs((pOfC.get(c.id) ?? fit!.target) - fit!.target), 0) / g.length / (g[0]!.favourite ? rules.fit_topic_boost : 1) : 0);
 	const best = [...byVideo.values()].sort((a, b) => Math.min(b.length, n) - Math.min(a.length, n) || miss(a) - miss(b));
 	for (const group of best) {
 		const got = group.sort((a, b) => a.start - b.start).filter((c) => taken.add(c, n)).slice(0, n);

@@ -10,12 +10,14 @@
 //   lex_forms               (entry, form)
 //   lex_senses              (entry, ord)
 //   lex_sense_translations  (sense, lang)
+//   lex_sense_topics        (sense, topic): the topics of a meaning are replaced as a whole, except where the server's admin
+//                           has saved them (lex_senses.topics_checked). The only rows ever deleted.
 //   lex_occurrences         'word' kind: its entry (one per entry);  others: (owner_type, owner_id, n), or when n is empty
 //                           (owner_type, owner_id, entry, surface, start_ms). owner_id points at el_lessons / il_sentences /
 //                           listening_clips, which content_sync.mjs carries with their own ids: run it BEFORE this file.
 //   lex_notes               (occurrence, lang)
 //   word_meanings           (word, lang, ord)
-// Rows are inserted or updated; nothing is deleted. A row the server's admin has marked reviewed is left alone.
+// Other rows are inserted or updated, never deleted. A row the server's admin has marked reviewed is left alone.
 // content-learn-tests.sql: the learn_items of test questions (made by the admin, not by learn_index_sync()) and their
 // passages, matched by (source, source_id, source_key) and (video, start_ms, end_ms). Only NEW rows go up; calibration
 // (b, uses, correct) and the state an admin set on the server are never touched.
@@ -52,8 +54,9 @@ function lexicon() {
 	const senses = json(`select e.norm, e.homograph, s.ord, s.pos, s.gloss_en, s.example_en, s.source, s.reviewed from lex_senses s join lex_entries e on e.id = s.entry_id order by 1, 2, 3`)
 	const trans = json(`select e.norm, e.homograph, s.ord, t.lang, t.short, t.meaning, t.example_tr, t.source, t.reviewed
 		from lex_sense_translations t join lex_senses s on s.id = t.sense_id join lex_entries e on e.id = s.entry_id order by 1, 2, 3, 4`)
+	const topics = json(`select e.norm, e.homograph, s.ord, x.topic from lex_sense_topics x join lex_senses s on s.id = x.sense_id join lex_entries e on e.id = s.entry_id order by 1, 2, 3, 4`)
 	const occ = json(`select o.id::text as oid, e.norm, e.homograph, s.ord as sense_ord, o.owner_type, o.owner_id, o.n, o.surface, o.start_ms, o.end_ms,
-		(select v.youtube_video_id from source_videos v where v.id = o.source_video_id) as video, o.line_text, o.line_tr, o.line_id::text as line_id
+		(select v.youtube_video_id from source_videos v where v.id = o.source_video_id) as video, o.line_id::text as line_id
 		from lex_occurrences o join lex_entries e on e.id = o.entry_id left join lex_senses s on s.id = o.sense_id order by o.owner_type, o.owner_id, o.n, e.norm`)
 	// One key per occurrence, the same one in its notes. Built here, so the server never needs a local id.
 	const okey = o => o.owner_type === 'word'
@@ -62,7 +65,7 @@ function lexicon() {
 	const byId = new Map(occ.map(o => [o.oid, okey(o)]))
 	const notes = json(`select o.id::text as oid, n.lang, n.note, n.usage, n.pair, n.mark from lex_notes n join lex_occurrences o on o.id = n.occurrence_id order by 1, 2`)
 		.map(n => ({ okey: byId.get(n.oid), lang: n.lang, note: n.note, usage: n.usage, pair: n.pair, mark: n.mark }))
-	const occRows = occ.map(o => ({ okey: okey(o), norm: o.norm, homograph: o.homograph, sense_ord: o.sense_ord, owner_type: o.owner_type, owner_id: o.owner_id, n: o.n, surface: o.surface, start_ms: o.start_ms, end_ms: o.end_ms, video: o.video, line_text: o.line_text, line_tr: o.line_tr, line_id: o.line_id }))
+	const occRows = occ.map(o => ({ okey: okey(o), norm: o.norm, homograph: o.homograph, sense_ord: o.sense_ord, owner_type: o.owner_type, owner_id: o.owner_id, n: o.n, surface: o.surface, start_ms: o.start_ms, end_ms: o.end_ms, video: o.video, line_id: o.line_id }))
 	if (new Set(occRows.map(o => o.okey)).size !== occRows.length) throw new Error('two occurrences share a key: fix the data first')
 
 	let sql = `-- Word bank from local (${new Date().toISOString().slice(0, 10)}): ${entries.length} entries, ${senses.length} senses, ${occRows.length} occurrences, ${notes.length} notes.\n`
@@ -71,9 +74,10 @@ function lexicon() {
 	sql += temp('_f', 'norm text, homograph smallint, form text')
 	sql += temp('_s', 'norm text, homograph smallint, ord smallint, pos text, gloss_en text, example_en text, source text, reviewed boolean')
 	sql += temp('_t', 'norm text, homograph smallint, ord smallint, lang text, short text, meaning text, example_tr text, source text, reviewed boolean')
-	sql += temp('_o', 'okey text, norm text, homograph smallint, sense_ord smallint, owner_type text, owner_id uuid, n smallint, surface text, start_ms int, end_ms int, video text, line_text text, line_tr text, line_id uuid')
+	sql += temp('_st', 'norm text, homograph smallint, ord smallint, topic text')
+	sql += temp('_o', 'okey text, norm text, homograph smallint, sense_ord smallint, owner_type text, owner_id uuid, n smallint, surface text, start_ms int, end_ms int, video text, line_id uuid')
 	sql += temp('_n', 'okey text, lang text, note text, usage jsonb, pair jsonb, mark text')
-	for (const [t, rows] of [['_e', entries], ['_f', forms], ['_s', senses], ['_t', trans], ['_o', occRows], ['_n', notes]]) sql += insertChunks(t, rows)
+	for (const [t, rows] of [['_e', entries], ['_f', forms], ['_s', senses], ['_t', trans], ['_st', topics], ['_o', occRows], ['_n', notes]]) sql += insertChunks(t, rows)
 
 	sql += `
 INSERT INTO lex_entries (lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed)
@@ -98,6 +102,12 @@ INSERT INTO lex_sense_translations (sense_id, lang, short, meaning, example_tr, 
 		source = EXCLUDED.source, reviewed = EXCLUDED.reviewed, date_updated = now()
 	WHERE NOT lex_sense_translations.reviewed;
 
+DELETE FROM lex_sense_topics x USING _s a, lex_entries e, lex_senses s
+	WHERE e.norm = a.norm AND e.homograph = a.homograph AND s.entry_id = e.id AND s.ord = a.ord AND x.sense_id = s.id AND NOT s.topics_checked;
+INSERT INTO lex_sense_topics (sense_id, topic)
+	SELECT s.id, t.topic FROM _st t JOIN lex_entries e ON e.norm = t.norm AND e.homograph = t.homograph JOIN lex_senses s ON s.entry_id = e.id AND s.ord = t.ord
+	WHERE NOT s.topics_checked ON CONFLICT DO NOTHING;
+
 -- Occurrences: which server row is "the same" as a local one (see the top of lexicon_sync.mjs)
 CREATE TEMP TABLE _om (okey text PRIMARY KEY, id uuid) ON COMMIT DROP;
 INSERT INTO lex_occurrences (entry_id, sense_id, owner_type, owner_id, n, surface, start_ms, end_ms)
@@ -119,10 +129,10 @@ UPDATE lex_occurrences x SET sense_id = s.id, surface = o.surface, start_ms = o.
 	WHERE x.id = m.id AND (x.sense_id IS DISTINCT FROM s.id OR x.surface <> o.surface OR x.start_ms IS DISTINCT FROM o.start_ms OR x.end_ms IS DISTINCT FROM o.end_ms);
 
 -- A word's own clip: the video is found by its YouTube id (local ids differ)
-UPDATE lex_occurrences x SET source_video_id = v.id, start_ms = o.start_ms, end_ms = o.end_ms, line_text = o.line_text, line_tr = o.line_tr,
+UPDATE lex_occurrences x SET source_video_id = v.id, start_ms = o.start_ms, end_ms = o.end_ms,
 		line_id = (SELECT l.id FROM video_lines l WHERE l.id = o.line_id)
 	FROM _o o JOIN _om m ON m.okey = o.okey JOIN source_videos v ON v.youtube_video_id = o.video
-	WHERE x.id = m.id;
+	WHERE x.id = m.id AND EXISTS (SELECT 1 FROM video_lines l WHERE l.id = o.line_id);
 
 INSERT INTO lex_notes (occurrence_id, lang, note, usage, pair, mark)
 	SELECT m.id, n.lang, n.note, coalesce(n.usage, '[]'::jsonb), n.pair, n.mark FROM _n n JOIN _om m ON m.okey = n.okey

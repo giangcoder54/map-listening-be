@@ -25,3 +25,23 @@ bash database/tools/perf/sim.sh down
   (this uses 2 CPUs for 20 seconds; on a busy server do it in a quiet hour).
 - Compare two builds on the same machine in turn (`EXT=<folder> sim.sh api`): absolute rates swing from day to day.
 - Not covered: the server's real disk, the other projects on it, Caddy, Cloudflare.
+
+## Before and after a data change
+
+`sim.sh core` starts only the database, Redis and the API, on a network with no way out. Personal data is removed from the
+copy before the API starts (`scrub.sql`, also for `up`). `bench.mjs` then measures each request and what it costs the database.
+
+```bash
+bash database/tools/perf/sim.sh core
+bash database/tools/perf/sim.sh sql seed_users.sql
+bash database/tools/perf/sim.sh sql seed.sql -v users=2000 -v days=300
+bash database/tools/perf/sim.sh sql seed_history.sql
+bash database/tools/perf/sim.sh sql seed_normalize.sql    # Levels, a year of sessions, words by meaning
+bash database/tools/perf/sim.sh config
+bash database/tools/perf/sim.sh sql reset_plans.sql       # before every run: planning is measured once per learner
+bash database/tools/perf/sim.sh bench 100
+```
+
+Run one bench at a time. Compare queries, rows and blocks first: they hardly change between runs, times do.
+
+`sim.sh smoke smoke_transcript.mjs` checks over HTTP that the word, clip, Intensive and Extensive screens go through the shared lines. It writes to the copy: run it last. A test stopped by a timeout keeps running inside `sim-api` and spoils a bench: restart the API (`sim.sh api`) first.

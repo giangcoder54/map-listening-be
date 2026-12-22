@@ -17,6 +17,7 @@
  * Pairs are always a choice of two, spelling is always typed, a sentence is "got it / not yet". A review of any card is a
  * row of review_log. The answer is never sent: a choice is checked against `token`, a typed answer on the server.
  */
+import { coverOf } from '../lib/burnedSubs';
 import { declareKnownSense } from '../lib/senseReview';
 import { createHash } from 'node:crypto';
 import { wordKey } from '../lib/dict';
@@ -186,7 +187,7 @@ export function registerReviewRoutes(router: any, context: any) {
 	/** A form's clip to ask now: a random one of its published clips (never the same one twice by plan), with the part to hear
 	 *  and the wrong answers heard for it. `ref` picks a given clip (the answer is checked against the clip that was shown). */
 	const formClip = async (lessonId: string, ref?: string) => {
-		const rows = (await readClips(database, [lessonId])).filter((c: any) => (ref ? c.id === ref : ['core', 'voice', 'pool'].includes(c.role)) && c.youtube_video_id && c.start_time != null && c.end_time != null && c.transcript);
+		const rows = (await readClips(database, [lessonId])).filter((c: any) => (ref ? c.id === ref : ['core', 'voice', 'pool'].includes(c.role)) && c.youtube_video_id && c.start_ms != null && c.end_ms != null && c.transcript);
 		if (!rows.length) return null;
 		const row = ref ? rows[0]! : rows[Math.floor(Math.random() * rows.length)]!;
 		const lesson = await database('listening_lessons').select('text').where('id', lessonId).first();
@@ -236,7 +237,7 @@ export function registerReviewRoutes(router: any, context: any) {
 			if (!picked) return null;
 			const { row, target, wrong } = picked;
 			const plain = String(row.transcript || '').replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim();
-			const clip = { video_id: row.youtube_video_id, start: Math.round(Number(row.start_time) * 1000), end: Math.round(Number(row.end_time) * 1000) };
+			const clip = { video_id: row.youtube_video_id, start: row.start_ms, end: row.end_ms };
 			const shown = { ...base, ref: row.id as string, clip, ...blank(plain, [target]) };
 			if (streak < 2 && wrong.length) return { ...shown, mode: 'choose', prompt: 'phrase', options: shuffle([target, ...wrong.slice(0, 2)]), token: tag(id, target) };
 			return { ...shown, mode: 'type', prompt: 'phrase' };
@@ -353,8 +354,9 @@ export function registerReviewRoutes(router: any, context: any) {
 			};
 		}));
 		const ids = [...new Set(items.map((i) => i.video_id).filter(Boolean))];
-		const burned = new Set((ids.length ? await database('source_videos').whereIn('youtube_video_id', ids).where('has_burned_subs', true).pluck('youtube_video_id') : []) as string[]);
-		return res.json({ success: true, data: { early, items: items.map((i) => ({ ...i, burned: burned.has(i.video_id) })) } });
+		const covers = new Map((ids.length ? await database('source_videos').whereIn('youtube_video_id', ids).where('has_burned_subs', true).select('youtube_video_id', 'has_burned_subs', 'burned_subs_band') : [])
+			.map((v: any) => [v.youtube_video_id, coverOf(v)]));
+		return res.json({ success: true, data: { early, items: items.map((i) => ({ ...i, burned: covers.get(i.video_id) ?? false })) } });
 	}));
 
 	/** "Learn new words" of My words: words the learner does not have yet, at their Level, picked and asked as the new words
@@ -461,8 +463,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		let endMs: number | null = Number.isFinite(Number(r.end_ms)) ? Math.round(Number(r.end_ms)) : null;
 		let answer = '';
 		if (kind === 'clip') {
-			const c = await database('listening_clips as c').join('source_videos as v', 'v.id', 'c.source_video_id').where('c.id', id).first('v.youtube_video_id', 'c.start_time', 'c.end_time', 'c.answer');
-			if (c) { videoId = clean(c.youtube_video_id, 40); startMs = Math.round(Number(c.start_time) * 1000); endMs = Math.round(Number(c.end_time) * 1000); answer = clean(c.answer, 500); }
+			const c = await database('listening_clips as c').join('source_videos as v', 'v.id', 'c.source_video_id').where('c.id', id).first('v.youtube_video_id', 'c.start_ms', 'c.end_ms', 'c.answer');
+			if (c) { videoId = clean(c.youtube_video_id, 40); startMs = c.start_ms; endMs = c.end_ms; answer = clean(c.answer, 500); }
 		}
 		const delivery: IssueDelivery = {
 			channel: 'review', pinned: false, lang: 'vi-VN', version_hash: null, bank_revision: null, source: { type: `review_${kind}`, id },

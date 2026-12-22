@@ -33,6 +33,7 @@
  *
  * Guests can play free passages; nothing is saved for them.
  */
+import { coverOf } from '../lib/burnedSubs';
 import { applyEvidence, intensiveAnswers, intensiveEvidence } from '../lib/evidence';
 import { recordAnswers } from '../lib/level/ability';
 import { namedMoves } from '../lib/level/levelQuestions';
@@ -86,7 +87,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	const findLesson = (key: string, db = database) => {
 		if (!UUID_RE.test(key) && !KEY_RE.test(key) && !(key.length <= 120 && SLUG_RE.test(key))) return null;
 		return db('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.thumbnail_url', 'sv.has_burned_subs')
+			.select('l.*', 'sv.youtube_video_id', 'sv.channel_name', 'sv.thumbnail_url', 'sv.has_burned_subs', 'sv.burned_subs_band')
 			.where((q: any) => (UUID_RE.test(key) ? q.where('l.id', key) : q.where('l.short_id', key).orWhere('l.slug', key))).first();
 	};
 	/** A sentence with its lesson, when the learner may play it: published (or an editor's preview), and open to them.
@@ -262,7 +263,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			trOf(lesson.id, lang, trx),
 		]);
 		return {
-			video_id: lesson.youtube_video_id, start: lesson.start_ms, end: lesson.end_ms, burned_subs: !!lesson.has_burned_subs,
+			video_id: lesson.youtube_video_id, start: lesson.start_ms, end: lesson.end_ms, burned_subs: coverOf(lesson),
 			gist: {
 				prompt: pickOr(tr, 'gist_prompt', lesson.gist_prompt),
 				options: (lesson.gist_options ?? []).map((text: string, i: number) => pickOr(tr, `gist_o${i}`, text)),
@@ -299,7 +300,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			explore: locked ? null : pickOr(tr, 'explore', l.explore ?? null),
 			video_id: l.youtube_video_id, start: l.start_ms, end: l.end_ms, is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,
 				// Subtitles drawn into the picture: the page covers the video until the words are shown
-				burned_subs: !!l.has_burned_subs,
+				burned_subs: coverOf(l),
 			gist: { prompt: pickOr(tr, 'gist_prompt', l.gist_prompt), options: (l.gist_options as string[]).map((o, i) => pickOr(tr, `gist_o${i}`, o)) },
 			// same_as: the first sentence with the same words (a repeated line is typed once)
 			// k: the sentence text, base64, so the page checks each try itself (lib/ilGrade.ts, no request per check);

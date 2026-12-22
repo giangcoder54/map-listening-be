@@ -30,7 +30,7 @@ test('Intensive gives identical learners one stored version and preserves playba
             gist_prompt: 'Where are the keys?', gist_options: JSON.stringify(['Desk', 'Car']), gist_answer: 0,
         });
         await trx('video_lines').insert({ id: line, source_video_id: video, kind: 'sentence', start_ms: 1000, end_ms: 3000, text });
-        await trx('il_sentences').insert({ id: sentence, lesson_id: lesson, line_id: line, n: 1, start_ms: 1000, end_ms: 3000, text, traps: '[]' });
+        await trx('il_sentences').insert({ id: sentence, lesson_id: lesson, line_id: line, n: 1, traps: '[]' });
         await trx('video_line_translations').insert({ line_id: line, languages_code: 'vi-VN', text: sub, source_hash: trx.raw('md5(?)', [text]), origin: 'human' });
         const routes = new Map<string, (req: any, res: any) => Promise<void>>();
         const register = (method: string) => (path: string, fn: (req: any, res: any) => Promise<void>) => routes.set(method + path, fn);
@@ -57,7 +57,6 @@ test('Intensive gives identical learners one stored version and preserves playba
         assert.equal((await request('GET', 'lessons/:key/gist-answer', user, {}, { key: lesson }, { attempt_id: attemptId })).status, 404);
 
         await trx('il_lessons').where('id', lesson).update({ gist_answer: 1, gist_prompt: 'Edited', end_ms: 5000 });
-        await trx('il_sentences').where('id', sentence).update({ text: 'Different words.', start_ms: 2000 });
         const proposal = await queueLineEdit(trx, line, { text: 'Different words.', start_ms: 2000 }, { author: user });
         assert.ok(proposal);
         await resolveLineEdit(trx, proposal.pending_review, user, 'published');

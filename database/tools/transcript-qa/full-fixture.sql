@@ -25,8 +25,8 @@ FROM video_lines WHERE source_video_id = '90000000-0000-4000-8000-000000000011';
 INSERT INTO il_lessons (id, source_video_id, title, start_ms, end_ms, gist_prompt, gist_options, gist_answer, status)
 VALUES ('90000000-0000-4000-8000-000000000013', '90000000-0000-4000-8000-000000000011', 'Full QA Intensive',
     1000, 3000, 'Where are the keys?', '["Desk","Car"]', 0, 'published');
-INSERT INTO il_sentences (id, lesson_id, line_id, n, start_ms, end_ms, text)
+INSERT INTO il_sentences (id, lesson_id, line_id, n)
 VALUES ('90000000-0000-4000-8000-000000000014', '90000000-0000-4000-8000-000000000013', '90000000-0000-4000-8000-000000000012',
-    1, 1000, 3000, 'The keys are on the desk.');
+    1);
 ANALYZE;
 COMMIT;

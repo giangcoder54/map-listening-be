@@ -303,7 +303,7 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 	/** Every listening question of the bank in one list, newest first (before /:id, which would match it) */
 	router.get('/admin/practice/questions', staff(async (req, res) => {
 		const { rows } = await database.raw(`
-			SELECT c.id, c.transcript, c.answer, c.choices, c.difficulty, c.start_time, c.end_time, c.date_created,
+			SELECT c.id, c.transcript, c.answer, c.choices, c.difficulty, c.start_ms, c.end_ms, c.date_created,
 				sv.youtube_video_id, sv.title AS video_title, (h.clip_id IS NOT NULL) AS hidden, (d.clip_id IS NOT NULL) AS daily_hidden,
 				json_object_agg(q.lang, q.question) AS questions
 			FROM listening_clip_questions q
@@ -316,14 +316,14 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { can_edit: !!req.accountability.admin, clips: rows.map((r: any) => ({
 			id: r.id, questions: r.questions, answer: r.answer || '', wrong: Array.isArray(r.choices) ? r.choices : [],
 			text: String(r.transcript || '').replace(/[[\]]/g, ''), difficulty: r.difficulty, hidden: !!r.hidden, daily_hidden: !!r.daily_hidden,
-			youtube_id: r.youtube_video_id, video_title: r.video_title || '', start: Number(r.start_time), end: Number(r.end_time), added_at: r.date_created,
+			youtube_id: r.youtube_video_id, video_title: r.video_title || '', start: r.start_ms / 1000, end: r.end_ms / 1000, added_at: r.date_created,
 		})) } });
 	}));
 
 	router.get('/admin/practice/:id', staff(async (req, res) => {
 		if (!UUID_RE.test(req.params.id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const { rows } = await database.raw(`
-			SELECT c.id, c.transcript, c.answer, c.difficulty, c.start_time, s.name AS rule, s.id AS skill_id, l.id AS lesson_id, l.text AS lesson_text, l.kind AS lesson_kind, (h.clip_id IS NOT NULL) AS hidden, (d.clip_id IS NOT NULL) AS daily_hidden, c.choices,
+			SELECT c.id, c.transcript, c.answer, c.difficulty, c.start_ms, s.name AS rule, s.id AS skill_id, l.id AS lesson_id, l.text AS lesson_text, l.kind AS lesson_kind, (h.clip_id IS NOT NULL) AS hidden, (d.clip_id IS NOT NULL) AS daily_hidden, c.choices,
 				(SELECT json_object_agg(q.lang, q.question) FROM listening_clip_questions q WHERE q.clip_id = c.id) AS questions
 			FROM practice_videos p
 			JOIN source_videos sv ON sv.id = p.source_video_id
@@ -333,7 +333,7 @@ export function registerAdminPracticeRoutes(router: any, context: any) {
 			LEFT JOIN practice_hidden_clips h ON h.clip_id = c.id
 			LEFT JOIN daily_hidden_clips d ON d.clip_id = c.id
 			WHERE p.id = ? AND ${CLIP_FILTER}
-			ORDER BY c.start_time, c.id`, [req.params.id]);
+			ORDER BY c.start_ms, c.id`, [req.params.id]);
 		return res.json({ success: true, data: { clips: rows.map((r: any) => ({
 			id: r.id, text: String(r.transcript || '').replace(/[[\]]/g, ''),
 			answer: r.questions ? r.answer || '' : r.answer || (String(r.transcript || '').match(/\[([^\]]+)\]/)?.[1] ?? ''),

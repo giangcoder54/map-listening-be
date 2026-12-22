@@ -26,9 +26,9 @@ const dailyRevision = (run) => sql(`
 
 sql(`BEGIN;
     INSERT INTO listening_clips
-        (id, lesson_id, source_video_id, start_time, end_time, transcript, answer, choices, answer_format, difficulty, level9, role)
+        (id, lesson_id, source_video_id, start_ms, end_ms, transcript, answer, choices, answer_format, difficulty, level9, role)
     VALUES ('${clip}', '90000000-0000-4000-8000-000000000083', '90000000-0000-4000-8000-000000000011',
-            1, 3, 'The keys are on the desk.', 'Desk', '["Car","Shelf"]', 'choice', 2, 5, 'pool');
+            1000, 3000, 'The keys are on the desk.', 'Desk', '["Car","Shelf"]', 'choice', 2, 5, 'pool');
     INSERT INTO listening_clip_questions (clip_id, lang, question)
     VALUES ('${clip}', 'en-US', 'Where are the keys?'), ('${clip}', 'ja-JP', '鍵はどこですか？');
     INSERT INTO learn_items (id, passage_id, source, source_id, family, format, level)
@@ -120,7 +120,7 @@ try {
     assert.equal(beforePublishDaily.prompt, original.questions['en-US']);
     assert.equal(dailyRevision(daily[3]), '3');
     assert.equal((await request(path, admin, { action: 'publish_draft', draft_token: nextDraft.token }, 'PUT')).revision, 4);
-    sql(`UPDATE listening_clips SET end_time = 4, transcript = 'This is the edited transcript.' WHERE id = '${clip}'`);
+    sql(`UPDATE listening_clips SET end_ms = 4000, transcript = 'This is the edited transcript.' WHERE id = '${clip}'`);
     const runPath = `/listening-lab/runs/${opened.id}`;
     const resumed = await request(`${runPath}?anonymous_id=${anonymous_id}`, null);
     assert.deepEqual(resumed.items, opened.items);

@@ -30,7 +30,7 @@ import { thumbOf } from '../lib/extensive';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { otherLangs, readTr, writeTr, type TrRow } from '../lib/adminTr';
-import { LineError, lineWarnings, linesOf, lockLine, queueLineEdit, saveLine, saveLineSubtitle, usedIn } from '../lib/lines';
+import { LineError, lineAt, lineWarnings, linesOf, lockLine, queueLineEdit, saveLine, saveLineSubtitle, usedIn } from '../lib/lines';
 import { heavy } from '../lib/heavy';
 
 const STATUSES = ['draft', 'published', 'hidden'];
@@ -199,10 +199,10 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		await database.raw('SELECT video_lines_fill(?)', [v.id]);
 		const lines = await linesOf(database, v.id);
 		const kept = sentencesOf(lines, { join: false });
-		const lineAt = new Map(lines.map((c) => [c.start, c.id]));
+		const idAt = new Map(lines.map((c) => [c.start, c.id]));
 		const textAt = new Map(lines.map((c) => [c.start, c.text]));
-		// A line whose text was tidied ([music] taken out) is a new line: the trigger makes it
-		const cut = withParts(kept).map((c) => ({ ...c, line_id: textAt.get(c.start_ms) === c.text ? lineAt.get(c.start_ms) || null : null }));
+		// A line whose text was tidied ([music] taken out) is a new line (lineAt)
+		const cut = withParts(kept).map((c) => ({ ...c, line_id: textAt.get(c.start_ms) === c.text ? idAt.get(c.start_ms) || null : null }));
 		if (cut.length < 10) return res.status(422).json({ success: false, message: 'Video cần ít nhất 10 câu có phụ đề' });
 		if (cut.length > 300) return res.status(422).json({ success: false, message: 'Video quá dài (tối đa 300 câu)' });
 		const id = await database.transaction(async (trx: any) => {
@@ -210,7 +210,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 				source_video_id: v.id, title: String(v.title || yt).slice(0, 200), level: 2, focus: 'mixed', status: 'draft',
 				start_ms: cut[0]!.start_ms, end_ms: cut[cut.length - 1]!.end_ms, gist_prompt: '', gist_options: '[]', gist_answer: 0,
 			}).returning('id');
-			await trx('il_sentences').insert(cut.map((s, i) => ({ lesson_id: row.id, n: i + 1, ...s })));
+			const rows = [];
+			for (const [i, { text, start_ms, end_ms, line_id, ...s }] of cut.entries()) rows.push({ lesson_id: row.id, n: i + 1, ...s, line_id: line_id ?? await lineAt(trx, v.id, start_ms, end_ms, text) });
+			await trx('il_sentences').insert(rows);
 			return row.id as string;
 		});
 		return res.json({ success: true, data: { id } });
@@ -237,7 +239,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const l = await database('il_lessons as l').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.has_burned_subs').where('l.id', id).first();
+			.select('l.*', 'sv.youtube_video_id', 'sv.title as video_title', 'sv.channel_name', 'sv.has_burned_subs', 'sv.burned_subs_band').where('l.id', id).first();
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
 		const sentences = await database('il_sentences_v').where('lesson_id', id).orderBy('n');
 		const stats = await database.raw(`
@@ -383,15 +385,13 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			topic: text(b.topic, l.topic, 60), note: text(b.note, l.note, 1000), is_premium: b.is_premium === undefined ? l.is_premium : !!b.is_premium,
 			date_updated: database.fn.now(),
 		});
-		// A fact about the video, so every lesson cut from it follows
-		if (b.has_burned_subs !== undefined) await database('source_videos').where('id', l.source_video_id).update({ has_burned_subs: !!b.has_burned_subs });
 		return res.json({ success: true });
 	}));
 
 	router.post('/admin/intensive/:id/sentences', staff(async (req, res) => {
 		const id = String(req.params.id);
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
-		const l = await database('il_lessons').where('id', id).first('status');
+		const l = await database('il_lessons').where('id', id).first('status', 'source_video_id');
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
 		if (await renumberBlocked(id, l.status)) return res.status(409).json({ success: false, message: 'Chỉ thêm được câu khi bài chưa xuất bản và chưa có lượt học, từ vựng hay bản dịch' });
 		const b = req.body || {};
@@ -406,7 +406,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		await database.transaction(async (trx: any) => {
 			// From the end, so no two rows share a number on the way
 			for (const r of await trx('il_sentences').where('lesson_id', id).where('n', '>', after).orderBy('n', 'desc').select('id', 'n')) await trx('il_sentences').where('id', r.id).update({ n: r.n + 1 });
-			await trx('il_sentences').insert({ lesson_id: id, n: after + 1, text, start_ms: start, end_ms: end, part, traps: '[]', key_words: [] });
+			await trx('il_sentences').insert({ lesson_id: id, n: after + 1, line_id: await lineAt(trx, l.source_video_id, start, end, text), part, traps: '[]', key_words: [] });
 			await trx.raw('UPDATE il_lessons SET gist_sentences = ARRAY(SELECT CASE WHEN x > ? THEN x + 1 ELSE x END FROM unnest(gist_sentences) x)::smallint[], date_updated = now() WHERE id = ?', [after, id]);
 		});
 		return res.json({ success: true, data: null });
@@ -511,25 +511,19 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		try {
 			await database.transaction(async (trx: any) => {
 				const expected = body.expected ?? { text: s.text, start_ms: s.start_ms, end_ms: s.end_ms };
-				if (s.line_id) await lockLine(trx, s.line_id, expected);
+				await lockLine(trx, s.line_id, expected);
 				const subtitle = newSub !== undefined && (body.confirm_sub === true || newSub !== (s.sub_any ?? ''))
 					? { lang: 'vi-VN', text: newSub, expectedText: body.expected_sub === undefined ? (s.sub_any ?? null) : body.expected_sub }
 					: undefined;
 				const linePatch = { text: newText, start_ms: newStart, end_ms: newEnd };
-				if (s.line_id) {
-					const intensive = Object.keys(own).length
-						? { id: sid, lessonId: id, expected: { part: s.part, traps: s.traps, key_words: s.key_words }, patch: own }
-						: undefined;
-					saved = await queueLineEdit(trx, s.line_id, linePatch, { expected, subtitle, intensive, author: String(req.accountability.user) });
-					if (saved) return;
-				}
+				const intensive = Object.keys(own).length
+					? { id: sid, lessonId: id, expected: { part: s.part, traps: s.traps, key_words: s.key_words }, patch: own }
+					: undefined;
+				saved = await queueLineEdit(trx, s.line_id, linePatch, { expected, subtitle, intensive, author: String(req.accountability.user) });
+				if (saved) return;
 				if (Object.keys(own).length) await trx('il_sentences').where('id', sid).update(own);
-				if (newText !== undefined || newStart !== undefined || newEnd !== undefined) {
-					if (!s.line_id) await trx('il_sentences').where('id', sid).update({ text: newText ?? s.text, start_ms: newStart ?? s.start_ms, end_ms: newEnd ?? s.end_ms });
-					else saved = await saveLine(trx, s.line_id, { text: newText, start_ms: newStart, end_ms: newEnd }, { subtitle });
-				} else if (s.line_id && subtitle) {
-					await saveLineSubtitle(trx, s.line_id, subtitle);
-				}
+				if (newText !== undefined || newStart !== undefined || newEnd !== undefined) saved = await saveLine(trx, s.line_id, linePatch, { subtitle });
+				else if (subtitle) await saveLineSubtitle(trx, s.line_id, subtitle);
 				await trx('il_lessons').where('id', id).update({ date_updated: trx.fn.now() });
 			});
 		} catch (error) {

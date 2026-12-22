@@ -312,8 +312,9 @@ export function registerAdminLibraryRoutes(router: any, context: any) {
 		try {
 			const used = await database.raw(`
 				SELECT (SELECT count(*) FROM video_tags WHERE topic = ? OR ai_topic = ? OR ? = ANY(coalesce(subtopics, '{}')) OR ? = ANY(coalesce(ai_subtopics, '{}')))::int
-					+ (SELECT count(*) FROM channel_tags WHERE topic = ?)::int AS n`, [code, code, code, code, code]);
-			if (used.rows[0].n > 0) return res.status(409).json({ success: false, message: `Used by ${used.rows[0].n} videos or channels: move them first` });
+					+ (SELECT count(*) FROM channel_tags WHERE topic = ?)::int
+					+ (SELECT count(*) FROM lex_sense_topics WHERE topic = ?)::int AS n`, [code, code, code, code, code, code]);
+			if (used.rows[0].n > 0) return res.status(409).json({ success: false, message: `Used by ${used.rows[0].n} videos, channels or words: move them first` });
 			await database('video_topics').where('code', code).del();
 			return res.json({ success: true });
 		} catch (e) {

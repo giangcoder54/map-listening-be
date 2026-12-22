@@ -58,8 +58,8 @@ export interface ListeningClip {
   date_created: "datetime" | null;
   date_updated: "datetime" | null;
   source_video_id: string | SourceVideo | null;
-  start_time: number | null;
-  end_time: number | null;
+  start_ms: number | null;
+  end_ms: number | null;
   transcript: string | null;
   sort: number | null;
   lesson_id: string | ListeningLesson | null;

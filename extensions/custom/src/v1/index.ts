@@ -18,6 +18,7 @@ import { registerAdminDiagRoutes } from './adminDiagRoutes';
 import { registerAdminTestRoutes } from './adminTestRoutes';
 import { registerAdminReportRoutes } from './adminReportRoutes';
 import { registerAdminReviewQuestionRoutes } from './adminReviewQuestionRoutes';
+import { registerAdminSoundCheckRoutes } from './adminSoundCheckRoutes';
 import { registerAdminWordRoutes } from './adminWordRoutes';
 import { registerBlogRoutes } from './blogRoutes';
 import { registerOpsRoutes } from './opsRoutes';
@@ -345,6 +346,7 @@ export default defineEndpoint((router, context) => {
 	registerAdminTestRoutes(router, context);
 	registerAdminReportRoutes(router, context);
 	registerAdminReviewQuestionRoutes(router, context);
+	registerAdminSoundCheckRoutes(router, context);
 	registerAdminWordRoutes(router, context);
 	registerBlogRoutes(router, context);
 	registerOpsRoutes(router, context);

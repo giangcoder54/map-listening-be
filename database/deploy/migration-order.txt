@@ -106,3 +106,13 @@
 2027-04-08_dictate_sentences.sql
 2027-04-09_diag_forms_typed.sql
 2027-04-10_report_handling.sql
+2027-04-11_sound_checks.sql
+2027-04-12_topics_one_rule.sql
+2027-04-13_sense_topics.sql
+2027-04-14_transcript_one_source.sql
+2027-04-15_transcript_drop_copies.sql
+2027-04-16_clip_lines_follow_time.sql
+2027-04-17_clip_times_ms.sql
+2027-04-18_clip_end_and_line_merge.sql
+2027-04-19_sense_cefr.sql
+2027-04-20_burned_subs_band.sql

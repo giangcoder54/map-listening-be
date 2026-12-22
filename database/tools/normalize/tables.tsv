@@ -1,0 +1,238 @@
+# Every table and view of the live schema: what it is and what becomes of it (web docs/CHUAN-HOA-DU-LIEU-HOC-LIEU.md, 2B).
+# Tab separated: table, domain, kind, fate, phase, target, note. inventory.mjs fails when a table is missing here.
+#   kind   canonical = the place a person edits · source = imported input, read only · release = immutable published/delivered copy
+#          event = append-only history · state = what a learner has now · derived = can be rebuilt · compat = old path to end
+#          config · archive · system
+#   fate   keep · change (columns or keys change) · merge (rows move to target, then dropped) · retire (dropped after an archive)
+#   phase  the phase that settles it, - when nothing is left to do
+source_videos	1 Video, transcript, phụ đề	canonical	change	1		Cột transcript (JSON nhập) đổi vai thành nguồn nhập, học viên không đọc nữa sau 1C
+video_lines	1 Video, transcript, phụ đề	canonical	keep	-		Lời và mốc duy nhất của câu nói
+video_line_translations	1 Video, transcript, phụ đề	canonical	keep	-		Phụ đề duy nhất; source_hash báo bản dịch cũ
+transcript_line_reviews	1 Video, transcript, phụ đề	event	keep	-		Hàng chờ sửa dòng đã phát hành
+video_lines_partial	1 Video, transcript, phụ đề	derived	keep	-		Cờ của tiến trình đồng bộ dòng
+video_lines_outdated	1 Video, transcript, phụ đề	derived	keep	-		Cờ của tiến trình đồng bộ dòng
+transcript_lines	1 Video, transcript, phụ đề	derived	keep	-		Chỉ mục tìm kiếm dựng từ JSON nhập bằng trigger; không phải nguồn
+transcript_line_videos	1 Video, transcript, phụ đề	derived	keep	-		Chỉ mục tìm kiếm dựng từ JSON nhập bằng trigger; không phải nguồn
+video_tags	1 Video, transcript, phụ đề	canonical	keep	-		Nhãn video; topic đi qua effective_topic()
+channel_tags	1 Video, transcript, phụ đề	canonical	keep	-		Nhãn video; topic đi qua effective_topic()
+video_content_pool	1 Video, transcript, phụ đề	canonical	keep	3		Video thuộc thi hay luyện, một nguồn quyết định
+video_content_pool_uses	1 Video, transcript, phụ đề	derived	keep	-		
+video_topics	2 Chủ đề	canonical	keep	-		Bộ chủ đề duy nhất, dùng cho video, kênh và nghĩa
+video_topic_translations	2 Chủ đề	canonical	keep	-		Bộ chủ đề duy nhất, dùng cho video, kênh và nghĩa
+listening_topics	2 Chủ đề	compat	retire	1	video_topics	Rỗng, không còn nơi gọi
+listening_topics_translations	2 Chủ đề	compat	retire	1	video_topics	Rỗng, không còn nơi gọi
+listening_clip_topics	2 Chủ đề	compat	retire	1	video_topics	Rỗng, không còn nơi gọi
+listening_clip_tags	2 Chủ đề	compat	retire	1	video_topics	Rỗng, không còn nơi gọi
+il_lessons	3 Bài Intensive	canonical	keep	-		
+il_translations	3 Bài Intensive	canonical	keep	-		
+il_sentences	3 Bài Intensive	canonical	change	1		Bỏ cột lời, mốc, phụ đề chép; line_id bắt buộc
+il_sentences_v	3 Bài Intensive	compat	retire	1		View che hai nguồn, hết cần khi il_sentences chỉ trỏ dòng
+il_vocab	3 Bài Intensive	compat	merge	2	lex_occurrences	991 từ, 760 chưa có mục trong kho
+il_chunks	3 Bài Intensive	canonical	keep	-		Cụm tập nghe, trang Admin đang dùng
+il_clip_picks	3 Bài Intensive	derived	keep	-		Tính sẵn hoặc cache, dựng lại được
+il_clip_words	3 Bài Intensive	derived	keep	-		Tính sẵn hoặc cache, dựng lại được
+word_clip_picks	3 Bài Intensive	derived	keep	-		Tính sẵn hoặc cache, dựng lại được
+il_explain	3 Bài Intensive	derived	keep	-		Tính sẵn hoặc cache, dựng lại được
+el_lessons	4 Bài Extensive	canonical	keep	-		
+el_translations	4 Bài Extensive	canonical	keep	-		
+el_segments	4 Bài Extensive	canonical	keep	-		
+el_notes	4 Bài Extensive	canonical	keep	-		
+el_questions	4 Bài Extensive	canonical	keep	3		Nơi soạn câu; danh tính và trạng thái nằm ở learn_items
+el_spare_questions	4 Bài Extensive	source	keep	-		Câu để dành cho người soạn, chưa phát hành
+el_vocab	4 Bài Extensive	compat	merge	2	lex_occurrences	1.342/1.509 từ đã rõ đúng một nghĩa
+listening_groups	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_groups_translations	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_skills	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_skills_translations	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_lessons	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_lessons_translations	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_clip_questions	5 Listening Lab và Kho bài tập	canonical	keep	-		
+practice_videos	5 Listening Lab và Kho bài tập	canonical	keep	-		
+listening_clips	5 Listening Lab và Kho bài tập	canonical	change	1		start_time, end_time (real, giây) thành start_ms, end_ms
+listening_clip_lines	5 Listening Lab và Kho bài tập	canonical	keep	-		Dòng nằm trong một clip
+listening_quota_clips	5 Listening Lab và Kho bài tập	config	retire	1		26 dòng, không còn nơi gọi
+listening_praise_lines	5 Listening Lab và Kho bài tập	config	keep	-		Rỗng, không còn nơi gọi; ngoài phạm vi học liệu
+price_clips_backup_20261112	5 Listening Lab và Kho bài tập	archive	retire	1		Bản lưu một lần, 15 dòng
+lesson_difficulty_stats	5 Listening Lab và Kho bài tập	derived	retire	1		Rỗng, không còn nơi gọi
+learn_items	6 Câu hỏi và phân phối	canonical	change	3		Danh tính câu, trạng thái và nhãn do người chốt; không phải chỉ mục dựng lại được
+learn_passages	6 Câu hỏi và phân phối	derived	keep	-		Đoạn của câu, dựng từ nguồn bằng learn_index_sync()
+daily_learn_items	6 Câu hỏi và phân phối	derived	keep	3		Luật cấp Hằng ngày
+question_lines	6 Câu hỏi và phân phối	canonical	keep	3		Dòng chứa đáp án
+sound_checks	6 Câu hỏi và phân phối	canonical	keep	-		Kết quả nghe duyệt, gắn đáp án và mốc
+practice_hidden_clips	6 Câu hỏi và phân phối	compat	merge	3	item_channel_stops	Hai bảng cờ thành một bảng (câu, kênh)
+daily_hidden_clips	6 Câu hỏi và phân phối	compat	merge	3	item_channel_stops	Hai bảng cờ thành một bảng (câu, kênh)
+bank_question_drafts	6 Câu hỏi và phân phối	canonical	keep	-		Bản nháp và bản phát hành riêng từng kênh của câu Kho
+bank_question_revisions	6 Câu hỏi và phân phối	canonical	keep	-		Bản nháp và bản phát hành riêng từng kênh của câu Kho
+bank_question_channel_heads	6 Câu hỏi và phân phối	canonical	keep	-		Bản nháp và bản phát hành riêng từng kênh của câu Kho
+diag_forms	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_groups	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_group_translations	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_items	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_label_map	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_options	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_option_translations	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_question_lines	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_question_translations	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+diag_questions	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+test_questions	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+test_question_translations	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+test_windows	7 Đề thi	canonical	keep	-		Quy tắc chấm riêng, không gộp với câu luyện
+test_blueprints	7 Đề thi	config	retire	7		Rỗng, chưa có nơi gọi; hỏi lại trước khi gỡ
+diag_attempts	7 Đề thi	state	keep	-		
+diag_answers	7 Đề thi	state	keep	-		
+test_attempts	7 Đề thi	state	keep	-		
+placement_results	7 Đề thi	compat	retire	5	learner_profile	Rỗng ở local, còn 2 nơi đọc; phải đếm trên server trước
+test_attempt_papers	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+il_delivered_versions	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+il_attempt_versions	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+el_delivered_versions	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+el_attempt_versions	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+plan_session_content	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+plan_session_question_versions	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+question_delivery_versions	8 Bản đã giao	release	keep	-		Bất biến. Không gộp bản cũ
+lex_entries	9 Kho từ	canonical	keep	2		
+lex_forms	9 Kho từ	canonical	keep	2		
+lex_sense_translations	9 Kho từ	canonical	keep	2		
+lex_notes	9 Kho từ	canonical	keep	2		
+lex_sense_topics	9 Kho từ	canonical	keep	2		
+lex_senses	9 Kho từ	canonical	change	2		Thêm CEFR theo nghĩa
+lex_occurrences	9 Kho từ	canonical	change	2		Nhận từ của bài; chủ sở hữu có FK thật
+word_meanings	9 Kho từ	source	keep	2		Từ điển tra rộng, chỉ đọc; kho từ được ưu tiên hiển thị
+wiktionary_en	9 Kho từ	source	keep	2		Từ điển tra rộng, chỉ đọc; kho từ được ưu tiên hiển thị
+phrases	9 Kho từ	compat	merge	2	lex_entries, lex_occurrences	303/316 cụm đã có trong kho; roleplay lưu bản JSON
+phrases_translations	9 Kho từ	compat	merge	2	lex_entries, lex_occurrences	303/316 cụm đã có trong kho; roleplay lưu bản JSON
+phrase_clips	9 Kho từ	compat	merge	2	lex_entries, lex_occurrences	303/316 cụm đã có trong kho; roleplay lưu bản JSON
+phrase_types	9 Kho từ	compat	retire	2		Phân loại của Phrase Lab đã gỡ
+phrase_types_translations	9 Kho từ	compat	retire	2		Phân loại của Phrase Lab đã gỡ
+phrase_type_links	9 Kho từ	compat	retire	2		Phân loại của Phrase Lab đã gỡ
+user_words	10 Từ của học viên	state	change	5		Thêm sense_id, khóa theo nghĩa thay vì theo chữ
+review_cards	10 Từ của học viên	state	keep	5		Bộ lập lịch duy nhất
+review_log	10 Từ của học viên	event	keep	-		
+learner_sense_reviews	10 Từ của học viên	compat	merge	5	user_words, review_cards	Lịch thứ hai, chưa thẻ nào có FSRS
+learner_sense_contexts	10 Từ của học viên	compat	merge	5	user_words, review_cards	Lịch thứ hai, chưa thẻ nào có FSRS
+sense_listening_attempts	10 Từ của học viên	event	change	5		FK chuyển sang user_words khi gỡ lịch thứ hai
+sense_listening_rules	10 Từ của học viên	config	keep	-		
+learner_sense_lessons	10 Từ của học viên	event	keep	-		Hạn mức từ mới trong ngày
+learner_known_senses	10 Từ của học viên	state	keep	5		Tự khai đã biết, theo nghĩa
+lex_known	10 Từ của học viên	compat	merge	5	learner_known_senses	29 dòng theo mục từ; dòng nhiều nghĩa vào hàng chờ
+user_lex	10 Từ của học viên	compat	merge	5	user_words	4 và 1 dòng, không còn nơi gọi
+el_saved_words	10 Từ của học viên	compat	merge	5	user_words	4 và 1 dòng, không còn nơi gọi
+il_cards	10 Từ của học viên	state	keep	-		Nội dung thẻ pattern/pair/spell mà review_cards trỏ tới
+phrase_progress	10 Từ của học viên	compat	retire	5		Phrase Lab đã gỡ; lưu bản sao rồi mới bỏ
+phrase_review_logs	10 Từ của học viên	compat	retire	5		Phrase Lab đã gỡ; lưu bản sao rồi mới bỏ
+phrase_roleplay_checks	10 Từ của học viên	compat	retire	5		Phrase Lab đã gỡ; lưu bản sao rồi mới bỏ
+phrase_requests	10 Từ của học viên	compat	retire	5		Phrase Lab đã gỡ; lưu bản sao rồi mới bỏ
+phrase_unlocks	10 Từ của học viên	compat	retire	5		Phrase Lab đã gỡ; lưu bản sao rồi mới bỏ
+answer_lookups	10 Từ của học viên	event	keep	-		
+dict_mishears	10 Từ của học viên	event	keep	-		
+lex_suggestions	10 Từ của học viên	event	keep	-		
+learner_profile	11 Năng lực, Level, buổi học	state	keep	5		Level chính thức
+learner_skill	11 Năng lực, Level, buổi học	state	keep	5		Năng lực theo kỹ năng (θ)
+profile_evidence	11 Năng lực, Level, buổi học	event	keep	5		Bằng chứng, chỉ thêm
+el_levels	11 Năng lực, Level, buổi học	compat	merge	5	learner_profile	12 người chỉ có Level ở đây
+listening_skill_progress	11 Năng lực, Level, buổi học	state	keep	-		
+level_history	11 Năng lực, Level, buổi học	state	keep	-		
+plan_weeks	11 Năng lực, Level, buổi học	state	keep	-		
+plan_sessions	11 Năng lực, Level, buổi học	state	keep	-		
+recovery_progress	11 Năng lực, Level, buổi học	state	keep	-		
+learn_item_seen	11 Năng lực, Level, buổi học	state	keep	-		
+miss_causes	11 Năng lực, Level, buổi học	state	keep	-		
+learning_events	11 Năng lực, Level, buổi học	event	keep	-		
+learn_answer_log	11 Năng lực, Level, buổi học	event	keep	-		
+result_adjustments	11 Năng lực, Level, buổi học	event	keep	-		
+level_skills	11 Năng lực, Level, buổi học	config	keep	-		
+listen_levels	11 Năng lực, Level, buổi học	config	keep	-		
+listen_level_translations	11 Năng lực, Level, buổi học	config	keep	-		
+il_attempts	11 Năng lực, Level, buổi học	state	keep	-		
+il_results	11 Năng lực, Level, buổi học	state	keep	-		
+el_attempts	11 Năng lực, Level, buổi học	state	keep	-		
+listening_attempts	11 Năng lực, Level, buổi học	state	keep	-		
+listening_answers	11 Năng lực, Level, buổi học	state	keep	-		
+listening_runs	11 Năng lực, Level, buổi học	state	keep	-		
+listening_progress	11 Năng lực, Level, buổi học	state	keep	-		
+listening_reviews	11 Năng lực, Level, buổi học	state	keep	-		
+listening_lesson_learners	11 Năng lực, Level, buổi học	state	keep	-		
+practice_clip_progress	11 Năng lực, Level, buổi học	state	keep	-		
+level_issues	12 Báo lỗi	event	keep	4		Cùng khung cột, inbox đọc chung; không gộp bảng
+il_issues	12 Báo lỗi	event	keep	4		Cùng khung cột, inbox đọc chung; không gộp bảng
+el_issues	12 Báo lỗi	event	keep	4		Cùng khung cột, inbox đọc chung; không gộp bảng
+review_issues	12 Báo lỗi	compat	retire	4	level_issues	Rỗng, báo cáo đã chuyển ở 2027-03-31
+listening_feedback	12 Báo lỗi	event	keep	-		Góp ý bài, không phải báo lỗi câu
+il_feedback	12 Báo lỗi	event	keep	-		Góp ý bài, không phải báo lỗi câu
+il_diag_votes	12 Báo lỗi	event	keep	-		Góp ý bài, không phải báo lỗi câu
+dyk_cards	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+dyk_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+dyk_schedule	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+review_quotes	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+review_quote_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+blog_posts	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+blog_posts_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+site_testimonials	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+badges	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+badge_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+cards	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+card_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+chests	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+chest_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+chest_drops	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+items	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+item_translations	13 Ngoài phạm vi chuẩn hóa	canonical	keep	-		
+admin_monthly_goals	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+admin_releases	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+growth_settings	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+languages	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+listening_challenges	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+plan_prices	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+plans	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+promotions	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+xu_packs	13 Ngoài phạm vi chuẩn hóa	config	keep	-		
+affiliate_payout_requests	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+affiliate_payouts	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+affiliates	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+card_draws	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+chest_opens	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+chest_pity	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coin_daily	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coin_events	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coin_mismatches	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+comments	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+content_unlocks	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coop_answers	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coop_members	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coop_messages	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+coop_rooms	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+help_hints	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+help_uses	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+listening_challenge_results	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+listening_unlocks	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+master_wallet	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+match_bans	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+match_queue	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+notifications	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+practice_video_unlocks	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+purchase_histories	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+referral_clicks	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+referral_code_aliases	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+referral_conversions	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+room_members	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+rooms	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+shares	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+star_uses	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+stats_user_day	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+support_messages	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_badges	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_daily_stats	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_friends	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_items	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_rewards	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_study_clock	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_study_time	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_topic_prefs	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_topic_survey	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+user_xp	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+xp_events	13 Ngoài phạm vi chuẩn hóa	state	keep	-		
+rate_hits	13 Ngoài phạm vi chuẩn hóa	system	keep	-		
+schema_migrations	13 Ngoài phạm vi chuẩn hóa	system	keep	-		
+stats_state	13 Ngoài phạm vi chuẩn hóa	system	keep	-		
+pg_stat_statements	13 Ngoài phạm vi chuẩn hóa	system	keep	-		
+pg_stat_statements_info	13 Ngoài phạm vi chuẩn hóa	system	keep	-		

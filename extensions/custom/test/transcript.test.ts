@@ -32,10 +32,11 @@ test('shared edits preserve IDs, guard stale editors and approve only the chosen
     try {
         const legacyCue = { text: 'A cue from the original transcript.', start: 3100, end: 4000 };
         await db('source_videos').insert({ id: video, transcript: JSON.stringify([legacyCue]) });
-        assert.deepEqual(await linesOf(db, video, 3000, 5000), [{ ...legacyCue, id: '' }]);
+        // The import alone is not shown to anybody
+        assert.deepEqual(await linesOf(db, video, 3000, 5000), []);
         await db('video_lines').insert({ id, source_video_id: video, kind: 'sentence', ...expected });
         await db('il_lessons').insert({ id: lesson, title: 'QA Intensive', status: 'draft' });
-        await db('il_sentences').insert({ id: sentence, lesson_id: lesson, line_id: id, n: 1, ...expected });
+        await db('il_sentences').insert({ id: sentence, lesson_id: lesson, line_id: id, n: 1 });
         await putSub(db, id, 'vi-VN', 'Chìa khóa ở trên bàn.');
         await putSub(db, id, 'ja-JP', '鍵は机の上です。');
         assert.deepEqual(await linesOf(db, video, 3000, 5000), []);
@@ -89,7 +90,7 @@ test('shared edits preserve IDs, guard stale editors and approve only the chosen
         const [line] = await linesOf(db, video);
         assert.equal(line.id, id);
         assert.equal(line.end, 3200);
-        assert.equal((await db('il_sentences').where({ id: sentence }).first()).end_ms, 3200);
+        assert.equal((await db('il_sentences_v').where({ id: sentence }).first()).end_ms, 3200);
         assert.equal((await subsOfLines(db, [id], 'vi-VN')).get(id)?.text, 'Chìa khóa ở trên bàn.');
         assert.equal((await subsOfLines(db, [id], 'ja-JP')).size, 0);
         assert.equal((await subsOfLines(db, [id], 'ja-JP', { stale: true })).get(id)?.stale, true);

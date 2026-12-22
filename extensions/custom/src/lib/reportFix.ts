@@ -110,6 +110,31 @@ async function captionCopies(db: Db, line: { source_video_id: string; start_ms: 
 	return rows.filter((r: any) => same(r.text, line.text));
 }
 
+/** Put `text` in the clips that show this caption; the database then builds their caption lines (clip_lines_sync). A clip whose
+ *  [answer] is no longer said keeps its words. Returns the caption lines that say `text` now. */
+async function rewordClips(trx: Db, captionId: string, text: string): Promise<string[]> {
+	const out = new Set<string>();
+	const rows = await trx('listening_clip_lines as cl').join('listening_clips as c', 'c.id', 'cl.clip_id').where('cl.line_id', captionId).select('c.id', 'c.cues', 'c.transcript', 'cl.sort');
+	for (const r of rows) {
+		const cues: { start_ms: number; text: string }[] | null = Array.isArray(r.cues) && r.cues.length ? r.cues : null;
+		// Only a clip cut the same way as its lines can be followed line by line
+		const said = cues ? cues[r.sort]?.text : r.sort === 0 ? r.transcript : null;
+		if (!said || !same(String(said).replace(/[[\]]/g, ''), (await trx('video_lines').where('id', captionId).first('text'))?.text ?? '')) continue;
+		const answer = /\[([^\]]*)\]/.exec(said)?.[1];
+		let next = text;
+		if (answer !== undefined) {
+			const at = text.toLowerCase().indexOf(answer.toLowerCase());
+			if (at < 0) continue;
+			next = `${text.slice(0, at)}[${text.slice(at, at + answer.length)}]${text.slice(at + answer.length)}`;
+		} else if (/[[\]]/.test(said)) continue;
+		const list = cues?.map((q, i) => (i === r.sort ? { ...q, text: next } : q)) ?? null;
+		await trx('listening_clips').where('id', r.id).update({ transcript: list ? list.map((q) => q.text.trim()).filter(Boolean).join(' ') : next, ...(list ? { cues: JSON.stringify(list) } : {}), date_updated: trx.fn.now() });
+		const now = await trx('listening_clip_lines').where({ clip_id: r.id, sort: r.sort }).first('line_id');
+		if (now) out.add(now.line_id);
+	}
+	return [...out];
+}
+
 type LineFix = { line_id: string; text?: string; tr?: string; start_ms?: number; end_ms?: number; tr_ok?: boolean; expected: { text: string; tr_raw: string | null; start_ms: number; end_ms: number } }
 
 async function fixLine(trx: Db, f: LineFix, actor: { id: string | null; admin: boolean }) {
@@ -138,12 +163,12 @@ async function fixLine(trx: Db, f: LineFix, actor: { id: string | null; admin: b
 			await resolveLineEdit(trx, queued.pending_review, String(actor.id), 'published');
 		} else await saveLine(trx, f.line_id, patch, { expected, subtitle });
 	} else if (subtitle) await saveLineSubtitle(trx, f.line_id, subtitle);
-	// Kho and Bài học keep their own copy of the caption: followed when it is the same sentence
+	// Kho and Bài học clips keep their own words, with the [answer] in them: followed when it is the same sentence
 	if (textChanged || trChanged) {
 		for (const c of await captionCopies(trx, line)) {
-			if (textChanged) await trx('video_lines').where('id', c.id).update({ text: flat(f.text), date_updated: trx.fn.now() });
-			if (trChanged) await putSub(trx, c.id, BASE, subtitle!.text);
-			places++;
+			const ids = textChanged ? await rewordClips(trx, c.id, flat(f.text)) : [c.id];
+			if (trChanged) for (const id of ids) await putSub(trx, id, BASE, subtitle!.text);
+			if (ids.length) places++;
 		}
 	}
 	return { pending: false, places };

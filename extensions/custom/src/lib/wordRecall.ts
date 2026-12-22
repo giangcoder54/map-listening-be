@@ -7,6 +7,7 @@
  * The sentence always has the word in the sense the learner was taught: another video is used only when it is known to
  * say that sense (the same sense in lex_occurrences, or a word with one sense only), else the sentence of the lesson.
  */
+import { coverOf, type Cover } from './burnedSubs';
 import { heardIn, wordQuestions } from './level/levelWords';
 import { cleanIpa } from './meanings';
 
@@ -14,7 +15,7 @@ type Db = any;
 export type RecallStyle = 'meaning' | 'heard' | 'blind';
 type Line = { video_id: string; start: number; end: number; text: string };
 export type Recall = {
-	style: RecallStyle; clip: { video_id: string; start: number; end: number }; burned: boolean;
+	style: RecallStyle; clip: { video_id: string; start: number; end: number }; burned: Cover;
 	word: string; heard: string; parts: string[]; ipa: string | null; meaning: string | null;
 	line_tr: string | null; line_mark: string | null; options: string[];
 };
@@ -65,11 +66,11 @@ async function learntRight(db: Db, userId: string, occurrenceId: string | null):
 
 /** The translation of a line and whether its video has subtitles drawn in, for a line found by its video and time */
 async function lineInfo(db: Db, line: Line, lang: string) {
-	const video = await db('source_videos').where('youtube_video_id', line.video_id).first('id', 'has_burned_subs');
+	const video = await db('source_videos').where('youtube_video_id', line.video_id).first('id', 'has_burned_subs', 'burned_subs_band');
 	const tr = video ? (await db.raw(`
 		SELECT t.text FROM video_lines v JOIN video_line_translations t ON t.line_id = v.id AND t.languages_code = ? AND t.source_hash = md5(v.text)
 		WHERE v.source_video_id = ? AND abs(v.start_ms - ?) < 600 AND v.text = ? LIMIT 1`, [lang, video.id, line.start, line.text])).rows[0]?.text : null;
-	return { burned: !!video?.has_burned_subs, tr: tr ? String(tr).replace(/\*\*|\{\{|\}\}/g, '') : null };
+	return { burned: coverOf(video), tr: tr ? String(tr).replace(/\*\*|\{\{|\}\}/g, '') : null };
 }
 
 const isTest = async (db: Db, youtubeId: string) => !!(await db.raw(`
@@ -102,7 +103,7 @@ export async function wordRecall(db: Db, r: any, userId: string, lang: string, t
 	const fromQuestion = (id: string | null): Recall | null => {
 		const q = id ? asked.get(id) : undefined;
 		const parts = q?.line ? partsOf(q.line, q.heard_as ?? null) : null;
-		return q && parts ? { ...base, clip: { video_id: q.video_id, start: q.start, end: q.end }, burned: !!q.burned, heard: q.heard_as!, parts, line_tr: q.line_tr ?? null, line_mark: q.line_mark ?? null } : null;
+		return q && parts ? { ...base, clip: { video_id: q.video_id, start: q.start, end: q.end }, burned: q.burned, heard: q.heard_as!, parts, line_tr: q.line_tr ?? null, line_mark: q.line_mark ?? null } : null;
 	};
 	const fromLine = async (line: Line | null): Promise<Recall | null> => {
 		const heard = line?.text ? heardIn(line.text, forms) : null;

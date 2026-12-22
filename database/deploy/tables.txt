@@ -14,9 +14,9 @@
 dyk_cards content
 dyk_translations content
 el_lessons content
-el_line_subs content
 el_notes content
 el_questions content
+el_spare_questions content
 el_segments content
 el_translations content
 el_vocab content
@@ -39,6 +39,7 @@ phrases_translations content
 practice_hidden_clips content
 practice_videos content
 question_lines content
+sound_checks content
 review_quote_translations content
 review_quotes content
 source_videos content
@@ -48,6 +49,9 @@ video_line_translations content
 video_lines content
 video_lines_partial content
 video_tags content
+video_topics content
+video_topic_translations content
+channel_tags content
 
 lex_entries lexicon
 lex_forms lexicon
@@ -55,6 +59,7 @@ lex_notes lexicon
 lex_occurrences lexicon
 lex_sense_translations lexicon
 lex_senses lexicon
+lex_sense_topics lexicon
 word_meanings lexicon
 
 il_clip_picks derived
@@ -65,6 +70,9 @@ lesson_difficulty_stats derived
 stats_state derived
 video_lines_outdated derived
 word_clip_picks derived
+transcript_line_videos derived
+transcript_lines derived
+video_content_pool derived
 
 affiliate_payout_requests user
 affiliate_payouts user
@@ -159,6 +167,19 @@ user_topic_survey user
 user_words user
 user_xp user
 xp_events user
+el_attempt_versions user
+el_delivered_versions user
+il_attempt_versions user
+il_delivered_versions user
+learner_known_senses user
+learner_sense_contexts user
+learner_sense_lessons user
+learner_sense_reviews user
+plan_session_content user
+plan_session_question_versions user
+question_delivery_versions user
+sense_listening_attempts user
+test_attempt_papers user
 
 admin_monthly_goals server
 admin_releases server
@@ -199,27 +220,26 @@ site_testimonials server
 test_blueprints server
 test_windows server
 xu_packs server
+bank_question_channel_heads server
+bank_question_drafts server
+bank_question_revisions server
+daily_hidden_clips server
+sense_listening_rules server
+transcript_line_reviews server
+il_chunks server
+phrase_type_links server
+phrase_types server
+phrase_types_translations server
+wiktionary_en server
+listening_quota_clips server
 
 learn_answer_log log
 price_clips_backup_20261112 log
 rate_hits log
+il_explain log
+listening_clip_tags log
+listening_clip_topics log
+listening_topics log
+listening_topics_translations log
 
 schema_migrations system
-
-channel_tags undecided
-el_spare_questions undecided
-il_chunks undecided
-il_explain undecided
-listening_clip_tags undecided
-listening_clip_topics undecided
-listening_quota_clips undecided
-listening_topics undecided
-listening_topics_translations undecided
-phrase_type_links undecided
-phrase_types undecided
-phrase_types_translations undecided
-transcript_line_videos undecided
-transcript_lines undecided
-video_topic_translations undecided
-video_topics undecided
-wiktionary_en undecided

@@ -284,7 +284,7 @@ async function questionParts(db: Db, row: any): Promise<Parts> {
 
 async function intensiveParts(db: Db, row: any): Promise<Parts & { lessonVideo: string }> {
 	const lesson = await db('il_lessons').where('id', row.lesson_id).first('source_video_id', 'gist_prompt', 'gist_options', 'gist_answer', 'gist_explain', 'start_ms', 'end_ms');
-	const s = row.sentence_n ? await db('il_sentences').where({ lesson_id: row.lesson_id, n: row.sentence_n }).first('line_id', 'start_ms', 'end_ms', 'text') : null;
+	const s = row.sentence_n ? await db('il_sentences_v').where({ lesson_id: row.lesson_id, n: row.sentence_n }).first('line_id', 'start_ms', 'end_ms', 'text') : null;
 	const d = row.delivery ?? null;
 	const gist = row.issue === 'wrong_answer' ? d?.gist ?? null : null;
 	const sawText: string | null = d?.sentence?.text ?? null;

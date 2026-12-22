@@ -10,6 +10,7 @@
  * Every learner-facing name comes from diag_group_translations / listen_level_translations, falling back to vi-VN.
  * The grading rules are lib/diag/diagScore.ts (pure, shared with the browser); thresholds come from growth_settings.diag_rules.
  */
+import { coverOf } from '../lib/burnedSubs';
 import { gapOf } from '../lib/diag/diagGap';
 import { thumbOf } from '../lib/extensive';
 import { typedRight, typedWhole } from '../lib/diag/diagTyped';
@@ -74,22 +75,22 @@ export function registerDiagRoutes(router: any, context: any) {
 		const form = await formOf(req.query?.code ? String(req.query.code) : null, req.query?.level ? String(req.query.level) : null, userOf(req));
 		if (!form) return res.status(404).json({ success: false, message: 'No test' });
 		const items = await playedItems(form.id)
-			.select('i.id', 'i.part', 'i.mode', 'i.sort', 'vl.start_ms', 'vl.end_ms', 'vl.text as sentence', 'i.target_text', 'sv.youtube_video_id as video_id', 'sv.has_burned_subs as burned');
+			.select('i.id', 'i.part', 'i.mode', 'i.sort', 'vl.start_ms', 'vl.end_ms', 'vl.text as sentence', 'i.target_text', 'sv.youtube_video_id as video_id', 'sv.has_burned_subs', 'sv.burned_subs_band');
 		const options = await database('diag_options').whereIn('item_id', items.map((i: any) => i.id)).orderBy('sort');
 		const tr = options.length ? await database('diag_option_translations').whereIn('option_id', options.map((o: any) => o.id)).where('lang', lang) : [];
 		const trOf = new Map(tr.map((t: any) => [t.option_id, t.text]));
 		// The passage is the form's own video and window; an older form without one reads the lesson its questions were made from
 		const questions = await database('diag_questions as q').leftJoin('il_lessons as l', 'l.id', 'q.il_lesson_id').leftJoin('source_videos as lv', 'lv.id', 'l.source_video_id')
-			.where('q.form_id', form.id).orderBy('q.sort').select('q.id', 'q.half', 'q.il_lesson_id', 'l.start_ms', 'l.end_ms', 'lv.youtube_video_id as video_id', 'lv.has_burned_subs as burned');
+			.where('q.form_id', form.id).orderBy('q.sort').select('q.id', 'q.half', 'q.il_lesson_id', 'l.start_ms', 'l.end_ms', 'lv.youtube_video_id as video_id', 'lv.has_burned_subs', 'lv.burned_subs_band');
 		const pv = form.passage_video_id ? await database('source_videos').where('id', form.passage_video_id).first('youtube_video_id') : null;
 		const qt = questions.length ? await database('diag_question_translations').whereIn('question_id', questions.map((q: any) => q.id)).whereIn('lang', [lang, 'vi-VN']) : [];
 		const rules = await loadRules(database);
 		return res.json({ success: true, data: {
 			code: form.code, title: form.title, early_stop_wrong: rules.early_stop_wrong, slow_listens_max: rules.slow_listens_max,
-			items: items.map((i: any) => ({ id: i.id, part: i.part, video_id: i.video_id, start: i.start_ms, end: i.end_ms, burned: !!i.burned, // a whole sentence to type: its text stays here
+			items: items.map((i: any) => ({ id: i.id, part: i.part, video_id: i.video_id, start: i.start_ms, end: i.end_ms, burned: coverOf(i), // a whole sentence to type: its text stays here
 				gap: i.mode === 'full' ? null : gapOf(i.sentence, i.target_text), mode: modeOf(i.mode), options: i.mode === 'type' || i.mode === 'full' ? [] : shuffle(options.filter((o: any) => o.item_id === i.id)).map((o: any) => ({ id: o.id, text: trOf.get(o.id) ?? o.text })) })),
 			passage: questions.length ? {
-				video_id: pv ? pv.youtube_video_id : questions[0].video_id, start: pv ? form.passage_start_ms : questions[0].start_ms, end: pv ? form.passage_end_ms : questions[0].end_ms, burned: pv ? !!form.passage_cover : !!questions[0].burned,
+				video_id: pv ? pv.youtube_video_id : questions[0].video_id, start: pv ? form.passage_start_ms : questions[0].start_ms, end: pv ? form.passage_end_ms : questions[0].end_ms, burned: pv ? !!form.passage_cover : coverOf(questions[0]),
 				questions: questions.map((q: any) => {
 					const t = qt.find((x: any) => x.question_id === q.id && x.lang === lang) || qt.find((x: any) => x.question_id === q.id);
 					const opts: string[] = typeof t?.options === 'string' ? JSON.parse(t.options) : t?.options || [];

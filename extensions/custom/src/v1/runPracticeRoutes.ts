@@ -154,8 +154,8 @@ export function registerRunPracticeRoutes(router: any, context: any) {
 			const details = pool ? bankIssueQuestion(pool, item, langOf(req.body?.lang)) : null;
 			if (!details) return res.status(409).json({ success: false, message: 'Question unavailable' });
 			const { row, options, answer } = details;
-			const start = Math.round(Number(row.start_time) * 1000) || 0;
-			const end = Math.round(Number(row.end_time) * 1000);
+			const start = row.start_ms || 0;
+			const end = row.end_ms;
 			const pinned = item.bank_snapshot;
 			const delivery: IssueDelivery = {
 				channel: 'bank', run_id: run.id, pinned: !!pinned, format: item.format,

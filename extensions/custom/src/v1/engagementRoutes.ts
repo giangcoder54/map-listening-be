@@ -353,7 +353,7 @@ export function registerEngagementRoutes(router: any, context: any) {
 				.join('listening_groups as g', 'g.id', 's.group_id')
 				.leftJoin('source_videos as sv', 'sv.id', 'c.source_video_id')
 				.select(
-					'r.clip_id', 'r.box', 'r.due_at', 'c.step', 'c.challenge_mode', 'c.answer', 'c.transcript', 'c.start_time', 'c.end_time', 'c.playback_rate',
+					'r.clip_id', 'r.box', 'r.due_at', 'c.step', 'c.challenge_mode', 'c.answer', 'c.transcript', 'c.start_ms', 'c.end_ms', 'c.playback_rate',
 					'l.short_id', 'l.text', 's.name as skill_name', 'g.answer_mode',
 					'sv.youtube_video_id', 'sv.title as video_title',
 					database.raw('(l.is_premium OR s.is_premium OR g.is_premium) AS premium_content'),
@@ -381,8 +381,8 @@ export function registerEngagementRoutes(router: any, context: any) {
 						skill_name: r.skill_name,
 						youtube_video_id: r.youtube_video_id,
 						video_title: r.video_title,
-						start_time: Number(r.start_time) || 0,
-						end_time: Number(r.end_time) || 0,
+						start_time: r.start_ms / 1000 || 0,
+						end_time: r.end_ms / 1000 || 0,
 						rate: Number(r.playback_rate) || 1,
 						prompt,
 						words: answer.split(/\s+/).length,
