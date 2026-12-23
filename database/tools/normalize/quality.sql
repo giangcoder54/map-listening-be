@@ -43,6 +43,8 @@ SELECT * FROM (VALUES
 	('2', 'W07', 'mục học của bài không có nghĩa tiếng Việt', (SELECT count(*) FROM lesson_items i WHERE NOT EXISTS (SELECT 1 FROM lex_sense_translations t WHERE t.sense_id = i.sense_id AND t.lang = 'vi-VN' AND t.short <> '')
 		AND NOT EXISTS (SELECT 1 FROM grammar_pattern_translations t WHERE t.pattern_id = i.pattern_id AND t.lang = 'vi-VN') AND NOT EXISTS (SELECT 1 FROM line_note_translations t WHERE t.note_id = i.id AND t.lang = 'vi-VN')), '0'),
 	('2', 'W08', 'mục học của bài không gắn câu trong transcript', (SELECT count(*) FROM lesson_items WHERE line_id IS NULL), '0'),
+	('2', 'W09', 'chữ nghe của từ trong bài không có trong câu (câu nói một dạng khác)', (SELECT count(*) FROM lesson_items i JOIN video_lines v ON v.id = i.line_id
+		WHERE i.type = 'word' AND strpos(regexp_replace(lower(replace(v.text, '’', '''')), '[^a-z0-9'']+', ' ', 'g'), trim(regexp_replace(lower(replace(split_part(i.surface, ' ... ', 1), '’', '''')), '[^a-z0-9'']+', ' ', 'g'))) = 0), '-'),
 	('2', 'W10', 'từ có trong danh sách của bài nhưng không trỏ nghĩa nào', (SELECT count(*) FROM lex_occurrences WHERE owner_type IN ('el_lesson', 'il_sentence') AND n IS NOT NULL AND sense_id IS NULL), '0'),
 	('2', 'W13', 'từ vừa có trong kho vừa có trong từ điển rộng', (SELECT count(DISTINCT e.norm) FROM lex_entries e JOIN word_meanings m ON m.word = e.norm), '-'),
 	('2', 'P01', 'cụm Phrase Lab chưa có trong kho', (SELECT count(*) FROM phrases p WHERE NOT EXISTS (SELECT 1 FROM lex_entries e WHERE e.norm = lower(p.text_normalized))), '0'),

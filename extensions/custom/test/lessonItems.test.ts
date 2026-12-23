@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import { after, test } from 'node:test';
 import { itemsOf, savableItem, savedItems } from '../src/lib/lessonItems';
 import { registerAdminLessonItemRoutes } from '../src/v1/adminLessonItemRoutes';
+import { registerAdminIntensiveRoutes } from '../src/v1/adminIntensiveRoutes';
+import { registerAdminLinesRoutes } from '../src/v1/adminLinesRoutes';
 import { registerAdminWordRoutes } from '../src/v1/adminWordRoutes';
 import { registerExtensiveRoutes } from '../src/v1/extensiveRoutes';
 
@@ -20,7 +22,7 @@ const withApi = async (fn: (call: Call, trx: any) => Promise<void>) => {
 			const routes = new Map<string, any>();
 			const on = (m: string) => (path: string, h: any) => routes.set(m + path, h);
 			const router = { get: on('GET'), post: on('POST'), put: on('PUT'), delete: on('DELETE'), patch: on('PATCH') };
-			for (const register of [registerAdminLessonItemRoutes, registerAdminWordRoutes, registerExtensiveRoutes]) register(router, { database: trx, logger: { error: console.error }, env: {} } as any);
+			for (const register of [registerAdminLessonItemRoutes, registerAdminIntensiveRoutes, registerAdminLinesRoutes, registerAdminWordRoutes, registerExtensiveRoutes]) register(router, { database: trx, logger: { error: console.error }, env: {} } as any);
 			await fn(async (method, path, params = {}, body = {}, more = {}) => {
 				const out = { status: 200, body: null as any };
 				const res: any = { status(s: number) { out.status = s; return res; }, json(b: any) { out.body = b; return res; }, set() { return res; }, setHeader() { return res; } };
@@ -47,6 +49,25 @@ test('every item of every lesson reads whole, and is said in its line', async ()
 	const [th] = await itemsOf(db, lessons[0].lesson_id, 'th-TH'), [vi] = await itemsOf(db, lessons[0].lesson_id, 'vi-VN');
 	assert.equal(th!.meaning, vi!.meaning, 'no text in this language: the base one');
 });
+
+test('a sentence or a line with words of a lesson is not deleted under them', () => withApi(async (call, trx) => {
+	const { rows: [i] } = await trx.raw(`SELECT i.id, i.lesson_id, i.sentence_id, i.line_id, i.term FROM lesson_items i JOIN il_lessons l ON l.id = i.lesson_id
+		WHERE i.type = 'word' AND NOT EXISTS (SELECT 1 FROM lesson_items x WHERE x.sentence_id = i.sentence_id AND x.id <> i.id) ORDER BY i.id LIMIT 1`);
+	await trx('il_attempts').where('lesson_id', i.lesson_id).delete();
+	await trx('il_translations').where('lesson_id', i.lesson_id).delete();
+	await trx('il_lessons').where('id', i.lesson_id).update({ status: 'draft' });
+	const cut = () => call('DELETE', '/admin/intensive/:id/sentences/:sid', { id: i.lesson_id, sid: i.sentence_id });
+	const no = await cut();
+	assert.equal(no.status, 409);
+	assert.ok(no.body.message.includes(i.term), no.body.message);
+	assert.equal((await call('DELETE', IL + '/:item', { id: i.lesson_id, item: i.id })).status, 200);
+	assert.equal((await cut()).status, 200);
+	const { rows: [w] } = await trx.raw(`SELECT o.line_id FROM lex_occurrences o WHERE o.line_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM il_sentences s WHERE s.line_id = o.line_id)
+		AND NOT EXISTS (SELECT 1 FROM question_lines q WHERE q.line_id = o.line_id) AND NOT EXISTS (SELECT 1 FROM transcript_line_reviews r WHERE r.line_id = o.line_id) LIMIT 1`);
+	const line = await call('DELETE', '/admin/lines/:id', { id: w.line_id });
+	assert.equal(line.status, 409);
+	assert.ok(line.body.message.includes('từ vựng'), line.body.message);
+}));
 
 test('a grammar pattern: added, used again as the same row, refused twice in a sentence, kept while a lesson uses it', () => withApi(async (call, trx) => {
 	const s = await spot(trx);

@@ -189,6 +189,9 @@ export function registerAdminLinesRoutes(router: any, context: any) {
 			if (await trx('question_lines').where('line_id', id).first('line_id')) {
 				throw new LineError('Câu đang là đáp án của một câu hỏi: đổi đáp án của câu hỏi trước', 409);
 			}
+			for (const t of ['lex_occurrences', 'grammar_pattern_places', 'line_notes']) {
+				if (await trx(t).where('line_id', id).first('id')) throw new LineError('Câu đang có từ vựng, mẫu câu hoặc ghi chú gắn vào: gỡ ở bài đang dùng câu này trước', 409);
+			}
 			const uses = (await usedIn(trx, [id])).get(id) ?? [];
 			if (uses.some((use) => use.kind === 'diag' || !['draft', 'retired'].includes(use.status))) {
 				throw new LineError('Câu đang được dùng trong nội dung đã phát hành', 409);

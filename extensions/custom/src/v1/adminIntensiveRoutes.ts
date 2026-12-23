@@ -233,7 +233,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		const l = await database('il_lessons').where('id', id).first('status');
 		const s = await database('il_sentences_v').where({ id: sid, lesson_id: id }).first('n');
 		if (!l || !s) return res.status(404).json({ success: false, message: 'Not found' });
-		if (await renumberBlocked(id, l.status)) return res.status(409).json({ success: false, message: 'Chỉ xóa được câu khi bài chưa xuất bản và chưa có lượt học, từ vựng hay bản dịch' });
+		if (await renumberBlocked(id, l.status)) return res.status(409).json({ success: false, message: 'Chỉ xóa được câu khi bài chưa xuất bản và chưa có lượt học hay bản dịch' });
+		const items = (await database('lesson_items').where('sentence_id', sid).select('term')).map((i: any) => i.term);
+		if (items.length) return res.status(409).json({ success: false, message: `Câu này đang có từ vựng của bài: ${items.join(', ')}. Gỡ ở bước Từ vựng trước` });
 		await database.transaction(async (trx: any) => {
 			await trx('il_sentences').where('id', sid).delete();
 			for (const r of await trx('il_sentences').where('lesson_id', id).where('n', '>', s.n).orderBy('n').select('id', 'n')) await trx('il_sentences').where('id', r.id).update({ n: r.n - 1 });
@@ -431,7 +433,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		const l = await database('il_lessons').where('id', id).first('status', 'source_video_id');
 		if (!l) return res.status(404).json({ success: false, message: 'Not found' });
-		if (await renumberBlocked(id, l.status)) return res.status(409).json({ success: false, message: 'Chỉ thêm được câu khi bài chưa xuất bản và chưa có lượt học, từ vựng hay bản dịch' });
+		if (await renumberBlocked(id, l.status)) return res.status(409).json({ success: false, message: 'Chỉ thêm được câu khi bài chưa xuất bản và chưa có lượt học hay bản dịch' });
 		const b = req.body || {};
 		const text = String(b.text || '').replace(/\s+/g, ' ').trim();
 		const start = Math.round(Number(b.start_ms));
