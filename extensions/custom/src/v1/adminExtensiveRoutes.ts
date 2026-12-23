@@ -38,6 +38,9 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			return await handler(req, res);
 		} catch (error: any) {
 			if (error?.status === 503) return res.status(503).json({ success: false, message: error.message });
+			// The database keeps practice and exam videos apart (2027-03-14_video_content_pool.sql): say which one it is
+			const pool = /Video đã được dùng cho nguồn (luyện|thi)/.exec(String(error?.message))?.[1];
+			if (pool) return res.status(409).json({ success: false, message: `Video này đang dùng cho nguồn ${pool}, không dùng lại ở đây được` });
 			logger?.error?.(`[admin-extensive] ${req.method} ${req.path} failed: ${String(error)}`);
 			return res.status(500).json({ success: false, message: 'Server error' });
 		}
@@ -194,9 +197,9 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		const prompt = String(x?.prompt || '').trim();
 		const options = Array.isArray(x?.options) ? x.options.map((o: any) => String(o ?? '').trim()) : [];
 		const answer = Number(x?.answer);
-		if (!prompt) return 'A question has no text';
-		if (options.length < 2 || options.length > 4 || options.some((o: string) => !o)) return `“${prompt.slice(0, 40)}”: 2–4 options, none empty`;
-		if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return `“${prompt.slice(0, 40)}”: pick the right option`;
+		if (!prompt) return 'Có câu hỏi chưa có chữ';
+		if (options.length < 2 || options.length > 4 || options.some((o: string) => !o)) return `“${prompt.slice(0, 40)}”: cần 2 đến 4 lựa chọn, không ô nào trống`;
+		if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return `“${prompt.slice(0, 40)}”: chưa chọn đáp án đúng`;
 		const ms = (v: any) => (v === null || v === undefined || v === '' ? null : Math.max(0, Math.round(Number(v))));
 		return { id: UUID_RE.test(String(x?.id || '')) ? x.id : undefined, prompt: prompt.slice(0, 500), options: options.map((o: string) => o.slice(0, 300)), answer,
 			explain: x?.explain ? String(x.explain).slice(0, 500) : null, answer_start: ms(x?.answer_start), answer_end: ms(x?.answer_end), kind: KINDS.includes(x?.kind) ? x.kind : 'gist' };
@@ -208,41 +211,45 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 		const old = await database('el_lessons').where('id', id).first();
 		if (!old) return res.status(404).json({ success: false, message: 'Not found' });
 		const b = req.body || {};
+		// The whole lesson is written at once: someone else's save since this form was opened must not be lost
+		if (b.expected_updated !== undefined && +new Date(b.expected_updated ?? 0) !== +new Date(old.date_updated ?? 0)) {
+			return res.status(409).json({ success: false, message: 'Bài vừa được người khác lưu. Tải lại trang rồi sửa tiếp', code: 'CHANGED' });
+		}
 		const level = Number(b.level);
-		if (!Number.isInteger(level) || level < 1 || level > 10) return bad(res, 'Level 1–10');
+		if (!Number.isInteger(level) || level < 1 || level > 10) return bad(res, 'Level phải từ 1 đến 10');
 		const status = STATUSES.includes(b.status) ? b.status : old.status;
-		if (b.is_premium !== undefined && !!b.is_premium !== !!old.is_premium && !req.accountability?.admin) return res.status(403).json({ success: false, message: 'Only admins change Premium' });
+		if (b.is_premium !== undefined && !!b.is_premium !== !!old.is_premium && !req.accountability?.admin) return res.status(403).json({ success: false, message: 'Chỉ quản trị viên đổi được Premium' });
 
 		const segs: SegIn[] = [];
 		for (const s of Array.isArray(b.segments) ? b.segments : []) {
 			const start = Math.round(Number(s?.start_ms)), end = Math.round(Number(s?.end_ms));
-			if (!(end > start)) return bad(res, 'A part ends before it starts');
+			if (!(end > start)) return bad(res, 'Có đoạn kết thúc trước khi bắt đầu');
 			const qs: QIn[] = [];
 			for (const x of Array.isArray(s?.questions) ? s.questions : []) { const c = cleanQ(x); if (typeof c === 'string') return bad(res, c); qs.push(c); }
 			segs.push({ id: UUID_RE.test(String(s?.id || '')) ? s.id : undefined, start_ms: start, end_ms: end, questions: qs });
 		}
-		if (!segs.length) return bad(res, 'At least one part');
+		if (!segs.length) return bad(res, 'Bài cần ít nhất một đoạn');
 		segs.sort((a, z) => a.start_ms - z.start_ms);
 		const final = b.final ? cleanQ(b.final) : null;
 		if (typeof final === 'string') return bad(res, final);
 		const listenFor = String(b.listen_for || '').trim();
 		if (status === 'published') {
-			if (!listenFor) return bad(res, 'Publishing needs the “listen for” question');
-			if (!final) return bad(res, 'Publishing needs the closing question');
-			if (segs.some((s) => !s.questions.length)) return bad(res, 'Publishing needs a question after every part');
+			if (!listenFor) return bad(res, 'Chưa có câu “nghe để biết”');
+			if (!final) return bad(res, 'Câu “nghe để biết” chưa có đáp án');
+			if (segs.some((s) => !s.questions.length)) return bad(res, 'Có đoạn chưa có câu hỏi');
 		}
 
 		const KIND_V = ['word', 'phrase', 'grammar'], KIND_N = ['person', 'org', 'place', 'culture', 'idiom'];
 		const strs = (v: any) => (Array.isArray(v) ? v.map((x: any) => String(x ?? '').trim()).filter(Boolean).slice(0, 12) : []);
 		const vocab = (Array.isArray(b.vocab) ? b.vocab : []).map((v: any) => ({ term: String(v?.term || '').trim().slice(0, 120), forms: strs(v?.forms), kind: KIND_V.includes(v?.kind) ? v.kind : 'word',
 			meaning: String(v?.meaning || '').trim().slice(0, 300), at_start: v?.at_start ?? null, at_end: v?.at_end ?? null })).filter((v: any) => v.term);
-		if (vocab.some((v: any) => !v.meaning)) return bad(res, 'Every vocabulary item needs a meaning');
+		if (vocab.some((v: any) => !v.meaning)) return bad(res, 'Có từ vựng chưa có nghĩa');
 		// A saved item is kept by its word key (letters, spaces, ' and - only, up to 60): a structure that cannot be keyed could not be saved for review
 		const unkeyed = vocab.find((v: any) => v.kind === 'grammar' && !wordKey(v.term));
-		if (unkeyed) return bad(res, `Structure “${unkeyed.term}” can only have letters, spaces, ' and -, up to 60 characters (write the pattern, e.g. “I reckon”)`);
+		if (unkeyed) return bad(res, `Cấu trúc “${unkeyed.term}” chỉ được có chữ cái, dấu cách, ' và -, tối đa 60 ký tự (ví dụ “I reckon”)`);
 		const notes = (Array.isArray(b.notes) ? b.notes : []).map((n: any) => ({ term: String(n?.term || '').trim().slice(0, 120), forms: strs(n?.forms), kind: KIND_N.includes(n?.kind) ? n.kind : 'culture',
 			explain: String(n?.explain || '').trim().slice(0, 600), extra: n?.extra ? String(n.extra).trim().slice(0, 600) : null, before: !!n?.before })).filter((n: any) => n.term);
-		if (notes.some((n: any) => !n.explain)) return bad(res, 'Every note needs an explanation');
+		if (notes.some((n: any) => !n.explain)) return bad(res, 'Có ghi chú chưa có giải thích');
 		const explore = strs(b.explore).map((t: string) => t.slice(0, 600));
 		const subs: [number, string][] = Object.entries(b.subs && typeof b.subs === 'object' ? b.subs : {}).map(([k, v]) => [Math.round(Number(k)), String(v ?? '').trim().slice(0, 600)] as [number, string]).filter(([k, v]) => Number.isFinite(k) && v);
 

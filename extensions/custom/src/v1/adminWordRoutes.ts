@@ -1,7 +1,8 @@
 /**
  * Words and phrases of the "new words" stage (/admin/library?tab=words): the level that decides who is taught a word, and what
- * it means. A word with no level is never asked. Each meaning can have a level
- * of its own (lex_senses.cefr, empty = not assessed yet), which decides nothing for now. Levels were first filled from the CEFR-J list
+ * it means. A word with no level is never asked. Each meaning can have a level of its own (lex_senses.cefr, empty = the word's),
+ * its own pronunciation when it is read differently, an English definition (gloss_en), and can be marked not to be taught (it stays in the form). A meaning with a level and an example is
+ * taught on its own (ensure_sense_places). One merged into another (merged_into) is kept for history and not shown. Levels were first filled from the CEFR-J list
  * (database/migrations/2027-02-07_word_levels.sql); the team changes them here.
  *
  *   GET    /admin/words              list ?level&topic&q&page&limit (level = A1..C1 or none; topic = a code or general, a word of
@@ -47,7 +48,9 @@ const pairOf = (en: unknown, wrong: unknown, tr: unknown) => {
 const badPair = (p: ReturnType<typeof pairOf>) => !!p && (!/^[^[\]]*\[[^[\]]+\][^[\]]*$/.test(p.en) || !p.wrong.length
 	|| p.wrong.some((w) => p.en.toLowerCase().includes(`[${w.toLowerCase()}]`)));
 /** The meanings the team sees: those written for this stage, and any a question points at. `s` = lex_senses */
-const SHOWN = `(s.source IN ('basic_words', 'admin') OR EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.owner_type IN ('el_lesson', 'word')))`;
+const SHOWN = `s.merged_into IS NULL AND (s.source IN ('basic_words', 'admin') OR EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.owner_type IN ('el_lesson', 'word')))`;
+/** What the form of a word holds: those, and the ones marked not to be taught, so they can be taught again */
+const IN_FORM = `(${SHOWN} OR (s.merged_into IS NULL AND NOT s.teach))`;
 /** The topics of a word: those of the meanings the team sees */
 const TOPICS_OF = `FROM lex_senses s JOIN lex_sense_topics x ON x.sense_id = s.id WHERE s.entry_id = e.id AND ${SHOWN}`;
 
@@ -74,7 +77,7 @@ export function registerAdminWordRoutes(router: any, context: any) {
 	const missing = (res: any) => res.status(404).json({ success: false, message: 'Không có từ này' });
 	/** A meaning in a learner's own list is never deleted (the foreign keys refuse it too) */
 	const learnt = async (senses: string[]) => {
-		for (const t of ['learner_sense_reviews', 'learner_known_senses', 'learner_sense_lessons']) if (await database(t).whereIn('sense_id', senses).first('sense_id')) return true;
+		for (const t of ['learner_sense_reviews', 'learner_known_senses', 'learner_sense_lessons', 'user_words']) if (await database(t).whereIn('sense_id', senses).first('sense_id')) return true;
 		return false;
 	};
 	const find = async (id: string) => (UUID_RE.test(id) ? database('lex_entries').where({ id }).whereIn('kind', KINDS).first() : null);
@@ -96,7 +99,7 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const rows = database('lex_entries as e').modify(where).select('e.id', 'e.lemma', 'e.norm', 'e.cefr', 'e.ipa_us').orderBy('e.norm').limit(limit).offset((page - 1) * limit).as('e');
 		const [items, levels, topics] = await Promise.all([
 			database.from(rows).select('e.id', 'e.lemma', 'e.cefr', 'e.ipa_us',
-				database.raw(`(SELECT string_agg(t.short, ' · ' ORDER BY s.ord) FROM lex_senses s JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang = ? WHERE s.entry_id = e.id AND ${SHOWN}) AS meaning`, [BASE]),
+				database.raw(`(SELECT string_agg(t.short, ' · ' ORDER BY s.ord) FROM lex_senses s JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang = ? WHERE s.entry_id = e.id AND s.teach AND ${SHOWN}) AS meaning`, [BASE]),
 				database.raw(`ARRAY(SELECT DISTINCT x.topic ${TOPICS_OF} ORDER BY 1) AS topics`),
 				database.raw(`(SELECT count(*)::int FROM lex_occurrences o WHERE o.entry_id = e.id AND o.owner_type IN ('el_lesson', 'word')) AS places`)).orderBy('e.norm'),
 			database('lex_entries').whereIn('kind', KINDS).select('cefr').count('* as n').groupBy('cefr').orderBy('cefr'),
@@ -115,12 +118,12 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const e = await find(String(req.params.id));
 		if (!e) return missing(res);
 		const rows = (await database.raw(`
-			SELECT s.id, s.pos, s.cefr, s.example_en, ARRAY(SELECT x.topic FROM lex_sense_topics x WHERE x.sense_id = s.id ORDER BY 1) AS topics, t.lang, t.short, t.meaning, t.example_tr FROM lex_senses s LEFT JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang IN (?, ?)
-			WHERE s.entry_id = ? AND ${SHOWN}
-			ORDER BY s.ord`, [BASE, OTHER, e.id])).rows;
+			SELECT s.id, s.pos, s.cefr, s.ipa_us, s.teach, s.gloss_en, s.example_en, ARRAY(SELECT x.topic FROM lex_sense_topics x WHERE x.sense_id = s.id ORDER BY 1) AS topics, t.lang, t.short, t.meaning, t.example_tr FROM lex_senses s LEFT JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang IN (?, ?)
+			WHERE s.entry_id = ? AND ${IN_FORM}
+			ORDER BY EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND (o.owner_type = 'el_lesson' OR (o.owner_type = 'word' AND o.n IS NULL))) DESC, s.teach DESC, s.ord`, [BASE, OTHER, e.id])).rows;
 		const senses = new Map<string, any>();
 		for (const r of rows) {
-			const s = senses.get(r.id) ?? senses.set(r.id, { id: r.id, pos: r.pos, cefr: r.cefr, short: '', meaning: '', en: '', example: r.example_en || '', example_tr: '', topics: r.topics }).get(r.id);
+			const s = senses.get(r.id) ?? senses.set(r.id, { id: r.id, pos: r.pos, cefr: r.cefr, ipa: r.ipa_us || '', teach: r.teach, short: '', meaning: '', en: r.gloss_en || '', example: r.example_en || '', example_tr: '', topics: r.topics }).get(r.id);
 			if (r.lang === BASE) { s.short = r.short; s.meaning = r.meaning; s.example_tr = r.example_tr || ''; }
 			if (r.lang === OTHER) s.en = r.short;
 		}
@@ -176,11 +179,16 @@ export function registerAdminWordRoutes(router: any, context: any) {
 			await trx('lex_senses').where('id', senseId).update({ topics_checked: true });
 		}
 		await senseLevel(trx, senseId, s.cefr);
+		if (typeof s.teach === 'boolean') await trx('lex_senses').where('id', senseId).update({ teach: s.teach });
+		if (s.ipa !== undefined) {
+			const ipa = text(s.ipa, 60) || null;
+			await trx('lex_senses').where('id', senseId).whereRaw('ipa_us IS DISTINCT FROM ?', [ipa]).update({ ipa_us: ipa, ipa_variants: [], ipa_source: ipa && 'admin' });
+		}
 		const short = text(s.short, 120);
 		await trx('lex_sense_translations').where('sense_id', senseId).whereIn('lang', [BASE, OTHER]).delete();
 		await trx('lex_sense_translations').insert({ sense_id: senseId, lang: BASE, short, meaning: text(s.meaning, 400) || short, example_tr: text(s.example_tr, 300) || null, source: 'admin', reviewed: true });
-		const en = text(s.en, 120);
-		if (en) await trx('lex_sense_translations').insert({ sense_id: senseId, lang: OTHER, short: en, meaning: en, source: 'admin', reviewed: true });
+		// The English definition is the store's own (gloss_en), which every learner reads: never a second one beside it
+		await trx('lex_senses').where('id', senseId).update({ gloss_en: text(s.en, 200) || null });
 	};
 	const addSense = async (trx: any, entryId: string, ord: number, s: any) => {
 		const [sense] = await trx('lex_senses').insert({ entry_id: entryId, ord, pos: posOf(s.pos), example_en: text(s.example, 300) || null, source: 'admin', reviewed: true }).returning('id');
@@ -209,6 +217,7 @@ export function registerAdminWordRoutes(router: any, context: any) {
 			await trx('lex_occurrences').insert(found
 				? { entry_id: e.id, sense_id: ids[0], owner_type: 'el_lesson', owner_id: found.lesson, surface: word, start_ms: found.start, end_ms: found.end }
 				: { entry_id: e.id, sense_id: ids[0], owner_type: 'word', owner_id: e.id, surface: word });
+			await trx.raw('SELECT ensure_sense_places(?::uuid)', [e.id]);
 			return e.id;
 		});
 		return res.json({ success: true, data: { id } });
@@ -220,10 +229,16 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const b = req.body || {};
 		const senses: any[] = Array.isArray(b.senses) ? b.senses : [];
 		if (senses.some((s) => !text(s.short, 120))) return bad(res, 'Nghĩa tiếng Việt không được để trống');
-		const shown: string[] = (await database.raw(`SELECT s.id FROM lex_senses s WHERE s.entry_id = ? AND ${SHOWN}`, [e.id])).rows.map((x: any) => x.id);
+		const shown: string[] = (await database.raw(`SELECT s.id FROM lex_senses s WHERE s.entry_id = ? AND ${IN_FORM}`, [e.id])).rows.map((x: any) => x.id);
 		const kept = new Set(senses.map((s) => s.id));
 		const gone = shown.filter((id) => !kept.has(id));
-		if (gone.length && (await database('lex_occurrences').whereIn('sense_id', gone).first('id'))) return bad(res, 'Nghĩa này đang được hỏi trong bài học, không xoá được. Sửa nội dung của nó.');
+		// The place a second meaning was given (n not empty) goes with it, unless a session has used it
+		const inUse = gone.length ? (await database.raw(`
+			SELECT 1 FROM lex_occurrences o WHERE o.sense_id = ANY(?::uuid[]) AND NOT (o.owner_type = 'word' AND o.n IS NOT NULL AND NOT EXISTS (
+				SELECT 1 FROM plan_sessions p CROSS JOIN LATERAL jsonb_array_elements(p.stages) st
+				WHERE st->>'key' = 'words' AND (st->'items' @> to_jsonb(o.id::text) OR coalesce(st->'skipped', '[]'::jsonb) @> to_jsonb(o.id::text)))) LIMIT 1`, [gone])).rows.length : 0;
+		if (inUse) return bad(res, 'Nghĩa này đang được hỏi trong bài học, không xoá được. Sửa nội dung, hoặc bấm “Ngừng dạy nghĩa này”.');
+		if (gone.length && await database('lex_senses').whereIn('merged_into', gone).first('id')) return bad(res, 'Có nghĩa khác đã gộp vào nghĩa này, không xoá được. Bấm “Ngừng dạy nghĩa này”.');
 		if (gone.length && await learnt(gone)) return res.status(409).json({ success: false, message: 'Đã có người học lưu nghĩa này, không xoá được. Sửa nội dung của nó.' });
 		const own = new Set(shown);
 		const places: any[] = Array.isArray(b.places) ? b.places : [];
@@ -254,15 +269,21 @@ export function registerAdminWordRoutes(router: any, context: any) {
 					if (note || usage.length || pair || mark) await trx('lex_notes').insert({ occurrence_id: p.id, lang, note: note || null, usage: JSON.stringify(usage), pair: pair && JSON.stringify(pair), mark: mark || null });
 				}
 			}
-			if (gone.length) await trx('lex_senses').whereIn('id', gone).delete();
+			if (gone.length) {
+				await trx('lex_occurrences').whereIn('sense_id', gone).delete();
+				await trx('lex_senses').whereIn('id', gone).delete();
+			}
 			let ord = Number((await trx('lex_senses').where('entry_id', e.id).max('ord as n').first())?.n) || 0;
-			await trx('lex_entries').where('id', e.id).update({ cefr: levelOf(b.level), ipa_us: text(b.ipa, 60) || null, reviewed: true, date_updated: trx.fn.now() });
+			const ipa = text(b.ipa, 60) || null;
+			await trx('lex_entries').where('id', e.id).whereRaw('ipa_us IS DISTINCT FROM ?', [ipa]).update({ ipa_variants: [], ipa_source: ipa && 'admin' });
+			await trx('lex_entries').where('id', e.id).update({ cefr: levelOf(b.level), ipa_us: ipa, reviewed: true, date_updated: trx.fn.now() });
 			for (const s of senses) {
 				if (!s.id) { await addSense(trx, e.id, ++ord, s); continue; }
 				if (!own.has(s.id)) continue;
 				await trx('lex_senses').where('id', s.id).update({ pos: posOf(s.pos), example_en: text(s.example, 300) || null });
 				await saveMeaning(trx, s.id, s);
 			}
+			await trx.raw('SELECT ensure_sense_places(?::uuid)', [e.id]);
 		});
 		return res.json({ success: true, data: { id: e.id } });
 	}));

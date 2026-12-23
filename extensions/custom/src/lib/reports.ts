@@ -135,9 +135,9 @@ async function wordTargets(db: Db, row: any, forUndo = false): Promise<{ targets
 			if (e && e.cefr == null) await trx('lex_entries').where('id', b.entry).update({ cefr: b.cefr, date_updated: trx.fn.now() });
 		},
 	}];
-	// A saved word is reviewed in two places: the review cards and the listening review of its meaning
+	// A saved meaning is reviewed in two places: its review card and its listening review. Other meanings of the word go on
 	const cardsNow = (d: Db) => d('user_words as w').join('review_cards as c', function (this: any) { this.on('c.ref_id', 'w.id').andOnVal('c.kind', 'word'); })
-		.where('w.word', occ.norm).whereNull('c.suspended_at').select('c.id', 'c.user_id');
+		.where((q: any) => (occ.sense_id ? q.whereRaw('kept_sense(w.sense_id) = kept_sense(?)', [occ.sense_id]) : q.where('w.word', occ.norm))).whereNull('c.suspended_at').select('c.id', 'c.user_id');
 	const sensesNow = (d: Db) => occ.sense_id ? d('learner_sense_reviews').where('sense_id', occ.sense_id).whereNull('suspended_at').select('user_id') : Promise.resolve([] as any[]);
 	const [cards, senses] = await Promise.all([cardsNow(db), sensesNow(db)]);
 	const people = new Set([...cards.map((c: any) => c.user_id), ...senses.map((s: any) => s.user_id)]).size;

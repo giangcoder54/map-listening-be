@@ -153,7 +153,7 @@ export function registerDiagRoutes(router: any, context: any) {
 				if (!i || !word) continue;
 				const d = await fromDict(database, word, lang);
 				await database('user_words').insert({ user_id: userId, word, shown: word, forms: [], meaning: d.meaning, ipa: d.ipa, source: 'intensive',
-					source_id: i.sentence_id, video_id: i.video_id, start_ms: i.start_ms, end_ms: i.end_ms, example: i.sentence }).onConflict(['user_id', 'word']).ignore();
+					source_id: i.sentence_id, video_id: i.video_id, start_ms: i.start_ms, end_ms: i.end_ms, example: i.sentence }).onConflict().ignore();
 			}
 		}
 	};

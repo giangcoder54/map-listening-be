@@ -411,7 +411,7 @@ export async function saveTestAnswer(db: Db, userId: string, id: string, body: {
 		if (!(parse(a.items) as TestItem[]).some((i) => i.id === itemId)) throw new LevelError(404, 'NOT_IN_TEST');
 		const answers = parse(a.answers);
 		if (!answers[itemId]) {
-			answers[itemId] = { option: String(body.option_id || '').slice(0, 20), listens: Math.max(0, Math.min(5, Math.round(Number(body.listens) || 0))) };
+			answers[itemId] = { option: String(body.option_id || '').slice(0, 20), listens: Math.max(0, Math.min(5, Math.round(Number(body.listens) || 0))), at: new Date().toISOString() };
 			await trx('test_attempts').where('id', id).update({ answers: JSON.stringify(answers) });
 		}
 		return { seconds_left: secondsLeft(limited) };

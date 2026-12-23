@@ -70,3 +70,27 @@ test('a meaning a learner has saved is not deleted, and a place cannot point at 
 	await assert.rejects(trx.transaction((t: any) => t('lex_occurrences').where('id', other.id).update({ sense_id: first.id })), /lex_occurrences_sense_id_fkey/);
 	assert.ok(first && second);
 }));
+
+test('a second meaning with a level and an example is taught; it can be stopped, read differently and, unused, deleted', () => withApi(async (call, trx) => {
+	const e = await wordWith(trx, `(SELECT count(*) FROM lex_senses s WHERE s.entry_id = e.id) = 1 AND (SELECT count(*) FROM lex_occurrences o WHERE o.entry_id = e.id AND o.owner_type = 'word') = 1`);
+	const params = { id: e.id };
+	const open = async () => (await call('GET', one, params)).body.data;
+	const put = async (form: any) => call('PUT', one, params, { body: { ...form, level: form.level, ipa: form.ipa ?? '' } });
+	const form = await open();
+	form.senses.push({ id: '', pos: 'verb', cefr: 'B2', ipa: '/second/', teach: true, short: 'nghĩa thử', meaning: '', en: '', example: `They ${e.norm} it.`, example_tr: '', topics: [] });
+	assert.equal((await put(form)).status, 200);
+	const saved = await open();
+	const second = saved.senses[1];
+	assert.deepEqual([second.ipa, second.teach, second.cefr], ['/second/', true, 'B2']);
+	const place = () => trx('lex_occurrences').where('sense_id', second.id).first('owner_type', 'n');
+	assert.equal((await place()).owner_type, 'word');
+	assert.ok((await place()).n > 1);
+	second.teach = false;
+	assert.equal((await put(saved)).status, 200);
+	const stopped = await open();
+	assert.equal(stopped.senses[1].teach, false);
+	stopped.senses.splice(1, 1);
+	assert.equal((await put(stopped)).status, 200, 'no session has used it');
+	assert.equal((await open()).senses.length, 1);
+	assert.equal(await trx('lex_occurrences').where('sense_id', second.id).first('id'), undefined);
+}));

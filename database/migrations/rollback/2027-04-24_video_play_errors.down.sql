@@ -1,0 +1,3 @@
+BEGIN;
+DROP TABLE IF EXISTS video_play_errors;
+COMMIT;

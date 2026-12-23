@@ -14,7 +14,7 @@ export const aiConfigured = () => !!(process.env.AI_BASE_URL && process.env.AI_A
 export async function aiJson<T = any>(
 	messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
 	/** think: false turns the model's thinking off (much faster, no reasoning tokens) for plain tasks like sorting into labels */
-	opts: { maxTokens?: number; timeoutMs?: number; temperature?: number; logger?: any; think?: boolean } = {},
+	opts: { maxTokens?: number; timeoutMs?: number; temperature?: number; logger?: any; think?: boolean; /** The tokens the call used, when the service says */ onUsage?: (u: { in: number; out: number }) => void } = {},
 ): Promise<T | null> {
 	if (!aiConfigured()) return null;
 	const base = String(process.env.AI_BASE_URL).replace(/\/+$/, '');
@@ -41,6 +41,7 @@ export async function aiJson<T = any>(
 			return null;
 		}
 		const data: any = await res.json();
+		if (data?.usage) opts.onUsage?.({ in: Number(data.usage.prompt_tokens) || 0, out: Number(data.usage.completion_tokens) || 0 });
 		const content = String(data?.choices?.[0]?.message?.content || '')
 			.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
 		if (!content) {

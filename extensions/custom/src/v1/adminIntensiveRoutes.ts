@@ -7,6 +7,7 @@
  *   PUT    /admin/intensive/:id/level    { level } 1 Dễ, 2 Vừa, 3 Khó
  *   GET    /admin/intensive/:id/stats        finishing, where learners stop, the ladder, practice, feedback, thumbs on diagnoses, key words missed again
  *   PUT    /admin/intensive/:id/gist         { prompt, options[3], answer, explain?, sentences[] } the gist question and the sentences (n) that hold its answer
+ *   PUT    /admin/intensive/:id/points       { on, points: [{ id?, role: main|detail, text, lines[] }] } self-review mode and the ideas the notes are compared with
  *   PUT    /admin/intensive/:id/sentences/:sid   { text?, start_ms?, end_ms?, traps?, key_words? } fix one sentence (traps = the words to watch: [{ text, kind, real?, note?, skill? }])
  *   PUT    /admin/intensive/:id/info     { title, intro?, explore?, focus?, topic?, note?, is_premium? (admins) } the passage's own text
  *   PUT    /admin/intensive/:id/sentences/:sid/dictate   { alone: true|false|null, run: 0|2|3 } may the daily session ask to type it whole, alone or with the next ones
@@ -24,6 +25,7 @@
  *
  * Passages are written by Claude (docs/giao-trinh/tools/il_write.py) as drafts and reviewed here.
  */
+import { cleanPoints } from '../lib/ilNotes';
 import { tokens } from '../lib/intensive';
 import { IL_PART, sameAs, sentencesOf, withParts } from '../lib/ilParts';
 import { thumbOf } from '../lib/extensive';
@@ -44,6 +46,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			return await handler(req, res);
 		} catch (error: any) {
 			if (error?.status === 503) return res.status(503).json({ success: false, message: error.message });
+			// The database keeps practice and exam videos apart (2027-03-14_video_content_pool.sql): say which one it is
+			const pool = /Video đã được dùng cho nguồn (luyện|thi)/.exec(String(error?.message))?.[1];
+			if (pool) return res.status(409).json({ success: false, message: `Video này đang dùng cho nguồn ${pool}, không dùng lại ở đây được` });
 			logger?.error?.(`[admin-intensive] ${req.method} ${req.path} failed: ${String(error)}`);
 			return res.status(500).json({ success: false, message: 'Server error' });
 		}
@@ -195,6 +200,8 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (!yt) return res.status(422).json({ success: false, message: 'Link YouTube không đúng' });
 		const v = await database('source_videos').select('id', 'title').where('youtube_video_id', yt).first();
 		if (!v) return res.status(404).json({ success: false, message: 'Video chưa có trong thư viện' });
+		// An exam video is refused before anything is written for it
+		if ((await database.raw(`SELECT 1 FROM video_content_pool_uses WHERE video_id = ? AND pool = 'test' LIMIT 1`, [v.id])).rows.length) return res.status(409).json({ success: false, message: 'Video này đang dùng cho nguồn thi, không dùng lại ở đây được' });
 		// The video's shared lines (copied in from its transcript the first time): one line = one sentence to type, never joined
 		await database.raw('SELECT video_lines_fill(?)', [v.id]);
 		const lines = await linesOf(database, v.id);
@@ -339,6 +346,25 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: { level: patch.level, level9: patch.level9, accent: patch.accent } });
 	}));
 
+	/**
+	 * Two people on one passage: a form sends the fields as they were when it was opened (`was`), and what someone else saved
+	 * since is not written over. Compared per form, so one person on the title and another on the gist never block each other.
+	 * Runs `write` with the lesson locked; false = answered 409 already.
+	 */
+	const blank = (x: any): boolean => x === null || x === undefined || x === '' || (Array.isArray(x) && x.every(blank));
+	const plainOf = (v: any): string => JSON.stringify(v, (_k, x) => (blank(x) ? undefined
+		: x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x)) ?? '';
+	const CHANGED = { success: false, message: 'Phần này vừa được người khác lưu. Chép lại chữ của bạn, tải lại trang rồi sửa tiếp', code: 'CHANGED' };
+	const saveUnchanged = async (res: any, id: string, was: any, now: (l: any) => Record<string, any>, write: (trx: any) => Promise<any>): Promise<boolean> => database.transaction(async (trx: any) => {
+		const l = await trx('il_lessons').where('id', id).forUpdate().first();
+		if (was && typeof was === 'object') {
+			const cur = { ...now(l), ...(was.count !== undefined ? { count: Number((await trx('il_sentences').where('lesson_id', id).count('* as n').first()).n) } : {}) } as Record<string, any>;
+			if (Object.keys(cur).some((k) => k in was && plainOf(was[k]) !== plainOf(cur[k]))) { res.status(409).json(CHANGED); return false; }
+		}
+		await write(trx);
+		return true;
+	});
+
 	/** The gist question (base text) and the sentences that hold its answer */
 	router.put('/admin/intensive/:id/gist', staff(async (req, res) => {
 		const id = String(req.params.id);
@@ -354,11 +380,24 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (!Number.isInteger(answer) || answer < 0 || answer > 2) return res.status(422).json({ success: false, message: 'Chọn đáp án đúng' });
 		const ns = new Set((await database('il_sentences_v').where('lesson_id', id).pluck('n')).map(Number));
 		const lines = [...new Set((Array.isArray(b.sentences) ? b.sentences : []).map(Number))].filter((n) => ns.has(n)).sort((x, y) => x - y);
-		await database('il_lessons').where('id', id).update({
+		if (!await saveUnchanged(res, id, b.was, (l) => ({ prompt: l.gist_prompt, options: l.gist_options, answer: l.gist_answer, explain: l.gist_explain, sentences: l.gist_sentences }), (trx) => trx('il_lessons').where('id', id).update({
 			gist_prompt: prompt.slice(0, 400), gist_options: JSON.stringify(options.map((o: string) => o.slice(0, 300))), gist_answer: answer,
 			gist_explain: String(b.explain || '').trim().slice(0, 600) || null, gist_sentences: lines, date_updated: database.fn.now(),
-		});
+		}))) return;
 		return res.json({ success: true });
+	}));
+
+	/** Self-review mode: on or off, and the points the learner's notes are compared with. A go already open keeps what it was given */
+	router.put('/admin/intensive/:id/points', staff(async (req, res) => {
+		const id = String(req.params.id);
+		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
+		if (!(await database('il_lessons').where('id', id).first('id'))) return res.status(404).json({ success: false, message: 'Not found' });
+		const points = cleanPoints(req.body?.points, new Set((await database('il_sentences_v').where('lesson_id', id).pluck('n')).map(Number)));
+		if (!points) return res.status(422).json({ success: false, message: 'Mỗi ý cần nội dung và ít nhất một câu dẫn chứng (tối đa 6 ý)' });
+		const on = req.body?.on === true;
+		if (on && !points.some((p) => p.role === 'main')) return res.status(422).json({ success: false, message: 'Cần ít nhất một ý chính để bật tự review' });
+		if (!await saveUnchanged(res, id, req.body?.was, (l) => ({ on: l.self_review, points: l.gist_points }), (trx) => trx('il_lessons').where('id', id).update({ self_review: on, gist_points: JSON.stringify(points), date_updated: database.fn.now() }))) return;
+		return res.json({ success: true, data: { self_review: on, gist_points: points } });
 	}));
 
 	/** Fix one sentence: its text and/or its time range in ms (the team listens with the player and corrects it) */
@@ -380,11 +419,11 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (focus && !['linking', 'confusable', 'imagine', 'speed', 'mixed'].includes(focus)) return res.status(422).json({ success: false, message: 'Kiểu luyện không hợp lệ' });
 		if (b.is_premium !== undefined && !!b.is_premium !== !!l.is_premium && !req.accountability?.admin) return res.status(403).json({ success: false, message: 'Chỉ admin đổi được Premium' });
 		const text = (v: any, old: any, n: number) => (v === undefined ? old : String(v || '').trim().slice(0, n) || null);
-		await database('il_lessons').where('id', id).update({
+		if (!await saveUnchanged(res, id, b.was, (x) => ({ title: x.title, intro: x.intro, explore: x.explore, focus: x.focus, topic: x.topic, note: x.note, is_premium: !!x.is_premium }), (trx) => trx('il_lessons').where('id', id).update({
 			title: title.slice(0, 200), intro: text(b.intro, l.intro, 1000), explore: text(b.explore, l.explore, 6000), focus,
 			topic: text(b.topic, l.topic, 60), note: text(b.note, l.note, 1000), is_premium: b.is_premium === undefined ? l.is_premium : !!b.is_premium,
 			date_updated: database.fn.now(),
-		});
+		}))) return;
 		return res.json({ success: true });
 	}));
 
@@ -401,7 +440,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		if (!tokens(text).length) return res.status(422).json({ success: false, message: 'Câu cần có chữ' });
 		if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end - start < 600) return res.status(422).json({ success: false, message: 'Câu dài tối thiểu 0,6 giây' });
 		const after = Math.max(0, Math.floor(Number(b.after) || 0));
-		const prev = after ? await database('il_sentences_v').where({ lesson_id: id, n: after }).first('part') : null;
+		const prev = after ? await database('il_sentences_v').where({ lesson_id: id, n: after }).first('id', 'part') : null;
+		// Someone added or took out a sentence meanwhile: "after sentence 5" would now be another place
+		if (b.after_id !== undefined && (prev?.id ?? null) !== (b.after_id ?? null)) return res.status(409).json(CHANGED);
 		const part = Number.isInteger(Number(b.part)) && Number(b.part) >= 1 ? Number(b.part) : prev?.part || 1;
 		await database.transaction(async (trx: any) => {
 			// From the end, so no two rows share a number on the way
@@ -422,6 +463,7 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 			{ key: 'explore', label: 'Tìm hiểu thêm', base: l.explore || '' },
 			{ key: 'gist_prompt', label: 'Câu hỏi ý chính', base: l.gist_prompt || '' },
 			...(Array.isArray(l.gist_options) ? l.gist_options : []).map((o: string, i: number) => ({ key: `gist_o${i}`, label: `Ý chính · đáp án ${i + 1}`, base: o || '' })),
+			...(Array.isArray(l.gist_points) ? l.gist_points : []).map((p: any, i: number) => ({ key: `gp:${p.id}`, label: `Tự review · ý ${i + 1}`, base: p.text || '' })),
 			{ key: 'gist_explain', label: 'Ý chính · giải thích', base: l.gist_explain || '' },
 		];
 		for (const s of await database('il_sentences_v').where('lesson_id', id).orderBy('n')) {
@@ -510,6 +552,10 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 		let saved: any = null;
 		try {
 			await database.transaction(async (trx: any) => {
+				// This lesson's own part of the sentence (the shared line has its own check, lockLine)
+				const mine = await trx('il_sentences').where('id', sid).forUpdate().first('part', 'traps', 'key_words');
+				const was = body.was && typeof body.was === 'object' ? body.was : null;
+				if (was && (['part', 'traps', 'key_words'] as const).some((k) => k in was && plainOf(was[k]) !== plainOf(mine?.[k]))) throw new LineError(CHANGED.message, 409);
 				const expected = body.expected ?? { text: s.text, start_ms: s.start_ms, end_ms: s.end_ms };
 				await lockLine(trx, s.line_id, expected);
 				const subtitle = newSub !== undefined && (body.confirm_sub === true || newSub !== (s.sub_any ?? ''))

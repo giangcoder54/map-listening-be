@@ -6,12 +6,14 @@
  *                         at build time), the last migrations in schema_migrations, and the ones of migration-order.txt
  *                         not applied yet. The web's own commit is at <site>/version.json, which also shows this.
  *   POST /client-errors   { message, stack?, url?, source? } -> Telegram, deduplicated
+ *   POST /video-errors    { video_id, code, page? }  a video that did not play for a learner -> video_play_errors
  *   POST /support         { email, name?, topic?, message, website (honeypot) }
  */
 import { createHash } from 'node:crypto';
 import { notifyAdmin } from '../lib/growth/telegram';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { verifyTurnstile } from '../lib/growth/turnstile';
+import { PLAY_CODES } from '../lib/learnersToday';
 import { BUILD_INFO } from '../generated/buildInfo';
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -89,6 +91,19 @@ export function registerOpsRoutes(router: any, context: any) {
 		if (shouldReport(key)) {
 			notifyAdmin(`🐞 Lỗi ${source === 'ssr' ? 'server (SSR)' : 'trình duyệt'}\n${message}\nTrang: ${url || '?'}\n${stack.split('\n').slice(0, 4).join('\n')}`);
 		}
+		return res.status(204).end();
+	});
+
+	// Sent by the player itself, signed in or not (web src/utils/playError.ts). The same failure again within 10 minutes is one row
+	router.post('/video-errors', async (req: any, res: any) => {
+		const video = str(req.body?.video_id, 20), code = String(req.body?.code ?? '').slice(0, 10);
+		if (!/^[A-Za-z0-9_-]{11}$/.test(video) || !PLAY_CODES.includes(code)) return res.status(204).end();
+		if (await isLimited(database, 'video-errors', clientIp(req), 30, 600000)) return res.status(204).end();
+		const user = req.accountability?.user ?? null, page = str(req.body?.page, 200).split('?')[0]!;
+		try {
+			await database.raw(`INSERT INTO video_play_errors (user_id, video_id, code, page) SELECT :user::uuid, :video, :code, :page
+				WHERE NOT EXISTS (SELECT 1 FROM video_play_errors WHERE user_id = :user::uuid AND video_id = :video AND code = :code AND date_created > now() - interval '10 minutes')`, { user, video, code, page });
+		} catch (e) { logger?.warn?.(`[video-errors] ${String(e)}`); }
 		return res.status(204).end();
 	});
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Cover } from './burnedSubs';
+import type { GistPoint } from './ilNotes';
 import type { Trap } from './intensive';
 
 export type IlDeliveredSentence = {
@@ -25,6 +26,8 @@ export type IlDeliveredContent = {
     burned_subs: Cover;
     gist: { prompt: string | null; options: string[]; answer: number; explain: string | null; sentences: number[] };
     sentences: IlDeliveredSentence[];
+    /** Self-review mode (lib/ilNotes.ts): there = this go writes notes and reviews by itself. Absent = the usual flow */
+    points?: GistPoint[];
     lesson?: { accent: string | null; level9: number | null };
 };
 

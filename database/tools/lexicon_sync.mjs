@@ -12,9 +12,12 @@
 //   lex_sense_translations  (sense, lang)
 //   lex_sense_topics        (sense, topic): the topics of a meaning are replaced as a whole, except where the server's admin
 //                           has saved them (lex_senses.topics_checked). The only rows ever deleted.
-//   lex_occurrences         'word' kind: its entry (one per entry);  others: (owner_type, owner_id, n), or when n is empty
+//   lex_occurrences         'word' kind: (entry, n), n empty for the word's first meaning, the meaning's number for the others;  others: (owner_type, owner_id, n), or when n is empty
 //                           (owner_type, owner_id, entry, surface, start_ms). owner_id points at el_lessons / il_sentences /
 //                           listening_clips, which content_sync.mjs carries with their own ids: run it BEFORE this file.
+//                           'example' kind (a sentence of another video accepted for a meaning) is not copied: it is made again on the
+//                           server from lex_example_checks, so the two never disagree
+//   lex_example_checks      (sense, line): the later decision wins; a video kept for tests on the server is left out
 //   lex_notes               (occurrence, lang)
 //   word_meanings           (word, lang, ord)
 // Other rows are inserted or updated, never deleted. A row the server's admin has marked reviewed is left alone.
@@ -49,18 +52,21 @@ const temp = (name, cols) => `CREATE TEMP TABLE ${name} (${cols}) ON COMMIT DROP
 const expect = (what, sql) => `DO $c$ DECLARE n int; BEGIN SELECT (${sql}) INTO n; IF n <> 0 THEN RAISE EXCEPTION '${what}: % row(s)', n; END IF; END $c$;\n`
 
 function lexicon() {
-	const entries = json(`select lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed from lex_entries order by norm, homograph`)
+	const entries = json(`select lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed, ipa_variants, ipa_source from lex_entries order by norm, homograph`)
 	const forms = json(`select e.norm, e.homograph, f.form from lex_forms f join lex_entries e on e.id = f.entry_id order by 1, 2, 3`)
-	const senses = json(`select e.norm, e.homograph, s.ord, s.pos, s.gloss_en, s.example_en, s.source, s.reviewed from lex_senses s join lex_entries e on e.id = s.entry_id order by 1, 2, 3`)
+	const senses = json(`select e.norm, e.homograph, s.ord, s.pos, s.gloss_en, s.example_en, s.source, s.reviewed, s.cefr, s.cefr_source, s.cefr_reviewed, s.ipa_us, s.ipa_variants, s.ipa_source, s.teach,
+		me.norm as m_norm, me.homograph as m_homograph, m.ord as m_ord
+		from lex_senses s join lex_entries e on e.id = s.entry_id left join lex_senses m on m.id = s.merged_into left join lex_entries me on me.id = m.entry_id order by 1, 2, 3`)
 	const trans = json(`select e.norm, e.homograph, s.ord, t.lang, t.short, t.meaning, t.example_tr, t.source, t.reviewed
 		from lex_sense_translations t join lex_senses s on s.id = t.sense_id join lex_entries e on e.id = s.entry_id order by 1, 2, 3, 4`)
 	const topics = json(`select e.norm, e.homograph, s.ord, x.topic from lex_sense_topics x join lex_senses s on s.id = x.sense_id join lex_entries e on e.id = s.entry_id order by 1, 2, 3, 4`)
 	const occ = json(`select o.id::text as oid, e.norm, e.homograph, s.ord as sense_ord, o.owner_type, o.owner_id, o.n, o.surface, o.start_ms, o.end_ms,
 		(select v.youtube_video_id from source_videos v where v.id = o.source_video_id) as video, o.line_id::text as line_id
-		from lex_occurrences o join lex_entries e on e.id = o.entry_id left join lex_senses s on s.id = o.sense_id order by o.owner_type, o.owner_id, o.n, e.norm`)
+		from lex_occurrences o join lex_entries e on e.id = o.entry_id left join lex_senses s on s.id = o.sense_id where o.owner_type <> 'example' order by o.owner_type, o.owner_id, o.n, e.norm`)
+	const checks = json(`select e.norm, e.homograph, s.ord, c.line_id::text as line_id, c.verdict, c.checked_how, c.checked_at from lex_example_checks c join lex_senses s on s.id = c.sense_id join lex_entries e on e.id = s.entry_id order by 1, 2, 3, 4`)
 	// One key per occurrence, the same one in its notes. Built here, so the server never needs a local id.
 	const okey = o => o.owner_type === 'word'
-		? `word|${o.norm}|${o.homograph}`
+		? `word|${o.norm}|${o.homograph}|${o.n ?? ''}`
 		: `${o.owner_type}|${o.owner_id}|${o.n ?? ''}|${o.norm}|${o.homograph}|${o.surface}|${o.start_ms ?? ''}`
 	const byId = new Map(occ.map(o => [o.oid, okey(o)]))
 	const notes = json(`select o.id::text as oid, n.lang, n.note, n.usage, n.pair, n.mark from lex_notes n join lex_occurrences o on o.id = n.occurrence_id order by 1, 2`)
@@ -70,30 +76,41 @@ function lexicon() {
 
 	let sql = `-- Word bank from local (${new Date().toISOString().slice(0, 10)}): ${entries.length} entries, ${senses.length} senses, ${occRows.length} occurrences, ${notes.length} notes.\n`
 	sql += `-- Run after migrate.sh and content-sync.sql. One transaction, safe to run again.\nBEGIN;\n`
-	sql += temp('_e', 'lemma text, norm text, homograph smallint, kind text, ipa_us text, ipa_uk text, cefr text, freq_rank int, source text, reviewed boolean')
+	sql += temp('_e', 'lemma text, norm text, homograph smallint, kind text, ipa_us text, ipa_uk text, cefr text, freq_rank int, source text, reviewed boolean, ipa_variants text[], ipa_source text')
 	sql += temp('_f', 'norm text, homograph smallint, form text')
-	sql += temp('_s', 'norm text, homograph smallint, ord smallint, pos text, gloss_en text, example_en text, source text, reviewed boolean')
+	sql += temp('_s', 'norm text, homograph smallint, ord smallint, pos text, gloss_en text, example_en text, source text, reviewed boolean, cefr text, cefr_source text, cefr_reviewed boolean, ipa_us text, ipa_variants text[], ipa_source text, teach boolean, m_norm text, m_homograph smallint, m_ord smallint')
 	sql += temp('_t', 'norm text, homograph smallint, ord smallint, lang text, short text, meaning text, example_tr text, source text, reviewed boolean')
 	sql += temp('_st', 'norm text, homograph smallint, ord smallint, topic text')
 	sql += temp('_o', 'okey text, norm text, homograph smallint, sense_ord smallint, owner_type text, owner_id uuid, n smallint, surface text, start_ms int, end_ms int, video text, line_id uuid')
 	sql += temp('_n', 'okey text, lang text, note text, usage jsonb, pair jsonb, mark text')
-	for (const [t, rows] of [['_e', entries], ['_f', forms], ['_s', senses], ['_t', trans], ['_st', topics], ['_o', occRows], ['_n', notes]]) sql += insertChunks(t, rows)
+	sql += temp('_x', 'norm text, homograph smallint, ord smallint, line_id uuid, verdict text, checked_how text, checked_at timestamptz')
+	for (const [t, rows] of [['_x', checks], ['_e', entries], ['_f', forms], ['_s', senses], ['_t', trans], ['_st', topics], ['_o', occRows], ['_n', notes]]) sql += insertChunks(t, rows)
 
 	sql += `
-INSERT INTO lex_entries (lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed)
-	SELECT lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed FROM _e
+INSERT INTO lex_entries (lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed, ipa_variants, ipa_source)
+	SELECT lemma, norm, homograph, kind, ipa_us, ipa_uk, cefr, freq_rank, source, reviewed, ipa_variants, ipa_source FROM _e
 	ON CONFLICT (norm, homograph) DO UPDATE SET lemma = EXCLUDED.lemma, kind = EXCLUDED.kind, ipa_us = EXCLUDED.ipa_us, ipa_uk = EXCLUDED.ipa_uk,
-		cefr = EXCLUDED.cefr, freq_rank = EXCLUDED.freq_rank, source = EXCLUDED.source, reviewed = EXCLUDED.reviewed, date_updated = now()
+		cefr = EXCLUDED.cefr, freq_rank = EXCLUDED.freq_rank, ipa_variants = EXCLUDED.ipa_variants, ipa_source = EXCLUDED.ipa_source, source = EXCLUDED.source, reviewed = EXCLUDED.reviewed, date_updated = now()
 	WHERE NOT lex_entries.reviewed;
 
 INSERT INTO lex_forms (entry_id, form) SELECT e.id, f.form FROM _f f JOIN lex_entries e ON e.norm = f.norm AND e.homograph = f.homograph
 	ON CONFLICT DO NOTHING;
 
-INSERT INTO lex_senses (entry_id, ord, pos, gloss_en, example_en, source, reviewed)
-	SELECT e.id, s.ord, s.pos, s.gloss_en, s.example_en, s.source, s.reviewed FROM _s s JOIN lex_entries e ON e.norm = s.norm AND e.homograph = s.homograph
+INSERT INTO lex_senses (entry_id, ord, pos, gloss_en, example_en, source, reviewed, cefr, cefr_source, cefr_reviewed, ipa_us, ipa_variants, ipa_source, teach)
+	SELECT e.id, s.ord, s.pos, s.gloss_en, s.example_en, s.source, s.reviewed, s.cefr, s.cefr_source, s.cefr_reviewed, s.ipa_us, s.ipa_variants, s.ipa_source, s.teach FROM _s s JOIN lex_entries e ON e.norm = s.norm AND e.homograph = s.homograph
 	ON CONFLICT (entry_id, ord) DO UPDATE SET pos = EXCLUDED.pos, gloss_en = EXCLUDED.gloss_en, example_en = EXCLUDED.example_en,
-		source = EXCLUDED.source, reviewed = EXCLUDED.reviewed
+		source = EXCLUDED.source, reviewed = EXCLUDED.reviewed, ipa_us = EXCLUDED.ipa_us, ipa_variants = EXCLUDED.ipa_variants, ipa_source = EXCLUDED.ipa_source,
+		teach = EXCLUDED.teach, merged_into = CASE WHEN EXCLUDED.teach THEN NULL ELSE lex_senses.merged_into END,
+		-- A level the server's admin set is not taken away
+		cefr = CASE WHEN lex_senses.cefr_reviewed THEN lex_senses.cefr ELSE EXCLUDED.cefr END,
+		cefr_source = CASE WHEN lex_senses.cefr_reviewed THEN lex_senses.cefr_source ELSE EXCLUDED.cefr_source END,
+		cefr_reviewed = lex_senses.cefr_reviewed OR EXCLUDED.cefr_reviewed
 	WHERE NOT lex_senses.reviewed;
+-- Which meaning a merged one belongs to, once every meaning is there
+UPDATE lex_senses x SET merged_into = m.id
+	FROM _s a JOIN lex_entries e ON e.norm = a.norm AND e.homograph = a.homograph
+	LEFT JOIN lex_entries me ON me.norm = a.m_norm AND me.homograph = a.m_homograph LEFT JOIN lex_senses m ON m.entry_id = me.id AND m.ord = a.m_ord
+	WHERE x.entry_id = e.id AND x.ord = a.ord AND NOT x.reviewed AND NOT x.teach AND x.merged_into IS DISTINCT FROM m.id;
 
 INSERT INTO lex_sense_translations (sense_id, lang, short, meaning, example_tr, source, reviewed)
 	SELECT s.id, t.lang, t.short, t.meaning, t.example_tr, t.source, t.reviewed
@@ -114,14 +131,14 @@ INSERT INTO lex_occurrences (entry_id, sense_id, owner_type, owner_id, n, surfac
 	SELECT e.id, s.id, o.owner_type, o.owner_id, o.n, o.surface, o.start_ms, o.end_ms
 	FROM _o o JOIN lex_entries e ON e.norm = o.norm AND e.homograph = o.homograph
 	LEFT JOIN lex_senses s ON s.entry_id = e.id AND s.ord = o.sense_ord
-	WHERE NOT EXISTS (SELECT 1 FROM lex_occurrences x WHERE x.entry_id = e.id AND x.owner_type = o.owner_type AND (o.owner_type = 'word'
-		OR (x.owner_id = o.owner_id AND ((o.n IS NOT NULL AND x.n = o.n)
+	WHERE NOT EXISTS (SELECT 1 FROM lex_occurrences x WHERE x.entry_id = e.id AND x.owner_type = o.owner_type AND ((o.owner_type = 'word' AND x.n IS NOT DISTINCT FROM o.n)
+		OR (o.owner_type <> 'word' AND x.owner_id = o.owner_id AND ((o.n IS NOT NULL AND x.n = o.n)
 			OR (o.n IS NULL AND x.n IS NULL AND x.surface = o.surface AND x.start_ms IS NOT DISTINCT FROM o.start_ms)))))
 	ON CONFLICT DO NOTHING;
 INSERT INTO _om
 	SELECT o.okey, x.id FROM _o o JOIN lex_entries e ON e.norm = o.norm AND e.homograph = o.homograph
-	JOIN lex_occurrences x ON x.entry_id = e.id AND x.owner_type = o.owner_type AND (o.owner_type = 'word'
-		OR (x.owner_id = o.owner_id AND ((o.n IS NOT NULL AND x.n = o.n)
+	JOIN lex_occurrences x ON x.entry_id = e.id AND x.owner_type = o.owner_type AND ((o.owner_type = 'word' AND x.n IS NOT DISTINCT FROM o.n)
+		OR (o.owner_type <> 'word' AND x.owner_id = o.owner_id AND ((o.n IS NOT NULL AND x.n = o.n)
 			OR (o.n IS NULL AND x.n IS NULL AND x.surface = o.surface AND x.start_ms IS NOT DISTINCT FROM o.start_ms))));
 UPDATE lex_occurrences x SET sense_id = s.id, surface = o.surface, start_ms = o.start_ms, end_ms = o.end_ms
 	FROM _o o JOIN _om m ON m.okey = o.okey JOIN lex_entries e ON e.norm = o.norm AND e.homograph = o.homograph
@@ -133,6 +150,21 @@ UPDATE lex_occurrences x SET source_video_id = v.id, start_ms = o.start_ms, end_
 		line_id = (SELECT l.id FROM video_lines l WHERE l.id = o.line_id)
 	FROM _o o JOIN _om m ON m.okey = o.okey JOIN source_videos v ON v.youtube_video_id = o.video
 	WHERE x.id = m.id AND EXISTS (SELECT 1 FROM video_lines l WHERE l.id = o.line_id);
+
+-- Sentences of other videos: what was decided, then the places themselves (as lib/wordExamples.ts saveExampleCheck makes them)
+INSERT INTO lex_example_checks (sense_id, line_id, verdict, checked_how, checked_at)
+	SELECT s.id, x.line_id, x.verdict, x.checked_how, x.checked_at FROM _x x JOIN lex_entries e ON e.norm = x.norm AND e.homograph = x.homograph
+	JOIN lex_senses s ON s.entry_id = e.id AND s.ord = x.ord JOIN video_lines l ON l.id = x.line_id
+	ON CONFLICT (sense_id, line_id) DO UPDATE SET verdict = EXCLUDED.verdict, checked_how = EXCLUDED.checked_how, checked_at = EXCLUDED.checked_at, checked_by = NULL
+	WHERE EXCLUDED.checked_at IS NOT NULL AND (lex_example_checks.checked_at IS NULL OR lex_example_checks.checked_at < EXCLUDED.checked_at);
+DELETE FROM lex_occurrences o WHERE o.owner_type = 'example'
+	AND NOT EXISTS (SELECT 1 FROM lex_example_checks c WHERE c.sense_id = o.sense_id AND c.line_id = o.line_id AND c.verdict = 'use');
+INSERT INTO lex_occurrences (entry_id, sense_id, owner_type, owner_id, line_id, surface, source_video_id, start_ms, end_ms)
+	SELECT e.id, s.id, 'example', l.id, l.id, e.lemma, l.source_video_id, l.start_ms, l.end_ms
+	FROM lex_example_checks c JOIN lex_senses s ON s.id = c.sense_id JOIN lex_entries e ON e.id = s.entry_id JOIN video_lines l ON l.id = c.line_id
+	WHERE c.verdict = 'use' AND NOT EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.owner_type = 'example' AND o.sense_id = c.sense_id AND o.line_id = c.line_id)
+		AND NOT EXISTS (SELECT 1 FROM video_content_pool_uses u WHERE u.video_id = l.source_video_id AND u.pool = 'test')
+		AND NOT EXISTS (SELECT 1 FROM video_content_pool p WHERE p.video_id = l.source_video_id AND p.pool = 'test');
 
 INSERT INTO lex_notes (occurrence_id, lang, note, usage, pair, mark)
 	SELECT m.id, n.lang, n.note, coalesce(n.usage, '[]'::jsonb), n.pair, n.mark FROM _n n JOIN _om m ON m.okey = n.okey

@@ -307,7 +307,7 @@ export type Stage = {
 	/** by item id */
 	/** found: a meaning question missed at first, the replay step the learner then got it at (1 the answer's sentence,
 	 *  2 with its English, 3 shown the answer). It says where the miss was; the first pick alone counts for the skill */
-	answers?: Record<string, { option: string; right: boolean; listens: number; slow?: boolean; found?: 1 | 2 | 3; /** a whole sentence: the share of its words right */ share?: number }>
+	answers?: Record<string, { option: string; right: boolean; listens: number; /** when it was answered (since 2026-12-23) */ at?: string; slow?: boolean; found?: 1 | 2 | 3; /** a whole sentence: the share of its words right */ share?: number }>
 	done_at?: string; right?: number; total?: number
 	/** a session bought with Kim cương: over the daily number, and it pays nothing back */
 	extra?: boolean

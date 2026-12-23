@@ -387,11 +387,11 @@ export async function reportQuestion(db: Db, userId: string, id: string, body: {
 }
 
 /**
- * "Skip this question", offered once it has been reported: it leaves the stage, so it is neither right nor wrong and
+ * "Skip this question", offered once it has been reported, or when its video does not play (`cant_play`): it leaves the stage, so it is neither right nor wrong and
  * moves no skill. A new word still joins "My words", except when the report says the answer itself is wrong.
  * An answered question keeps its answer (the page only drops the steps left).
  */
-export async function skipQuestion(db: Db, userId: string, id: string, body: { question_id?: unknown }) {
+export async function skipQuestion(db: Db, userId: string, id: string, body: { question_id?: unknown; cant_play?: unknown }) {
 	const itemId = String(body.question_id || '');
 	await db.transaction(async (trx: Db) => {
 		const session = await own(trx, userId, id, true);
@@ -402,7 +402,7 @@ export async function skipQuestion(db: Db, userId: string, id: string, body: { q
 		const stage = stages.find((s) => s.items.includes(itemId));
 		if (!stage) throw new LevelError(404, 'NOT_IN_SESSION');
 		const reports: { issue: string }[] = await trx('level_issues').where({ item_id: itemId, user_id: userId }).select('issue');
-		if (!reports.length) throw new LevelError(409, 'NOT_REPORTED');
+		if (!reports.length && body.cant_play !== true) throw new LevelError(409, 'NOT_REPORTED');
 		if (stage.answers?.[itemId]) return;
 		const item = await trx('learn_items').where('id', itemId).first('id');
 		if (!item && !reports.some((r) => r.issue === 'wrong_answer')) {
@@ -450,7 +450,7 @@ export async function saveAnswer(db: Db, userId: string, id: string, body: { que
 		const listens = Math.max(1, Math.min(20, Math.round(Number(body.listens) || 1)));
 		// played at 0.75x before answering: heard with help, so it moves no skill and settles no miss (lib/level/ability.ts)
 		const slow = body.slow === true;
-		stage.answers = { ...stage.answers, [itemId]: { option: question.typed ? typed : option, right, listens, ...(slow ? { slow } : {}), ...(whole ? { share: whole.share } : {}) } };
+		stage.answers = { ...stage.answers, [itemId]: { option: question.typed ? typed : option, right, listens, at: new Date().toISOString(), ...(slow ? { slow } : {}), ...(whole ? { share: whole.share } : {}) } };
 		await trx('plan_sessions').where('id', id).update({ stages: JSON.stringify(stages), last_at: trx.fn.now() });
 		// A new word says nothing about the learner's ear: it only joins their word list, to be reviewed
 		if (!item) {

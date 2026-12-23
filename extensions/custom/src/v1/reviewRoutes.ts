@@ -29,8 +29,10 @@ import { mixUps } from '../lib/mixups';
 import { masteryOf } from '../lib/review';
 import { readClips, wrongOf } from './lessonRoutes';
 import { heardIn, keepWord, meaningChoices, newWordsLeft, pickWords, wordQuestions } from '../lib/level/levelWords';
-import { wordRecall } from '../lib/wordRecall';
+import { otherPlace, wordRecall } from '../lib/wordRecall';
+import { recordRecall } from '../lib/senseListening';
 import { cleanIpa, meaningFor, meaningPool, shorten } from '../lib/meanings';
+import { withSense } from '../lib/savedWords';
 import { recordPractice, vnDay } from '../lib/gems/xp';
 import { CAP, KINDS, SECONDS, reviewPrompt, type Kind } from '../lib/reviewDue';
 
@@ -204,15 +206,17 @@ export function registerReviewRoutes(router: any, context: any) {
 	const wordLine = async (r: any, streak: number): Promise<Line | null> => {
 		const forms = [r.word, ...(r.forms || [])];
 		const own = r.video_id && r.start_ms != null ? { video_id: r.video_id, start: r.start_ms, end: r.end_ms ?? r.start_ms + 3000, text: r.example || '' } : null;
+		// A word of several meanings: only where it was saved, another video may mean something else
+		if (r.senses > 1) return own && !own.text ? { ...own, text: await lineAt(own.video_id, own.start) } : own;
 		let line = streak >= 1 || !own ? ((await libraryLine(forms, r.video_id)) || own) : own;
 		if (line && !line.text) line = { ...line, text: await lineAt(line.video_id, line.start) };
 		if (line && !line.text) line = (await libraryLine(forms, r.video_id)) || line;   // no text to show with the clip: another clip that has it
 		return line || null;
 	};
-	/** The word's meaning as a choice. A Vietnamese learner sees the one saved with the word (the sense it was taught or saved in),
-	 *  others the dictionary's. One casing and no full stop, so the look never gives the answer away (as lib/level/levelWords.ts) */
+	/** The row's meaning as a choice: the one it was saved by (lib/savedWords.ts), the dictionary's for a word the lexicon lacks. One casing and no full stop, so the look never gives the answer away (as lib/level/levelWords.ts) */
 	const tidy = (m: string) => m.trim().replace(/\.+$/, '').replace(/^\p{Lu}(?=\p{Ll}|\s)/u, (c) => c.toLowerCase());
 	const wordMeaning = async (r: any, lang: string) => {
+		if (r.of) return { meaning: tidy(r.of.short), pos: r.of.pos };
 		const found = await meaningFor(database, r.word, lang);
 		const saved = lang.startsWith('vi') && r.meaning ? String(r.meaning) : '';
 		return { meaning: tidy((saved && shorten(saved)) || found?.short || (r.meaning ? shorten(String(r.meaning)) : '')), pos: found?.pos ?? null };
@@ -256,7 +260,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		if (kind === 'word') {
 			const w = await wordRecall(database, r, userId, lang, { find: (n) => wordLine(r, n), meaningOf: () => wordMeaning(r, lang), wrongOf: (m, pos) => wrongFor(r.word, m, pos, lang, 3) });
 			// The page checks what is typed (as every practice answer); the tokens let the server check it again
-			return { ...base, mode: 'gap', ...w, options: shuffle(w.options), token: w.options.length ? tag(id, w.meaning!) : undefined, heard_token: tag(id, `heard:${w.heard}`) };
+			return { ...base, mode: 'gap', ...w, options: shuffle(w.options), token: w.options.length ? tag(id, w.meaning!) : undefined, heard_token: tag(id, `heard:${w.heard}`),
+				place_token: w.place ? tag(id, `place:${w.style}:${w.place}`) : undefined };
 		}
 		// pattern / pair / spell: the sentence the learner missed it in
 		const sentence = r.sentence_id ? await database('il_sentences_v').select('text').where('id', r.sentence_id).first() : null;
@@ -287,7 +292,7 @@ export function registerReviewRoutes(router: any, context: any) {
 
 	/** Cards (review_cards rows) of a kind, as the exercises read them: the card's schedule with what it is about
 	 *  (a word, a pattern...). `id` is the content's id; a sentence card has `sentence_id`, a form card `lesson_id`. */
-	const withContent = async (kind: Kind, cards: any[]) => {
+	const withContent = async (kind: Kind, cards: any[], lang = 'vi') => {
 		const table = CONTENT[kind];
 		if (kind === 'clip') {
 			const rows = cards.length ? await database('listening_clips').whereIn('id', cards.map((c) => c.ref_id)).select('id', 'lesson_id') : [];
@@ -295,7 +300,7 @@ export function registerReviewRoutes(router: any, context: any) {
 			return cards.flatMap((c) => (lessonOf.get(c.ref_id) ? [{ ...c, clip_id: c.ref_id, lesson_id: lessonOf.get(c.ref_id) }] : []));
 		}
 		const rows = table && cards.length ? await database(table).whereIn('id', cards.map((c) => c.ref_id)) : [];
-		const byId = new Map<string, any>(rows.map((r: any) => [r.id, r]));
+		const byId = new Map<string, any>((kind === 'word' ? await withSense(database, rows, lang) : rows).map((r: any) => [r.id, r]));
 		return cards.flatMap((c) => {
 			if (kind === 'sentence') return [{ ...c, sentence_id: c.ref_id }];
 			if (kind === 'form') return [{ ...c, lesson_id: c.ref_id }];
@@ -304,17 +309,17 @@ export function registerReviewRoutes(router: any, context: any) {
 		});
 	};
 	/** One card of the learner, schedule and content together (null: none) */
-	const cardRow = async (kind: Kind, id: string, userId: string) => {
+	const cardRow = async (kind: Kind, id: string, userId: string, lang = 'vi') => {
 		const card = await database('review_cards').where({ user_id: userId, kind, ref_id: id }).first();
-		return card ? (await withContent(kind, [card]))[0] ?? null : null;
+		return card ? (await withContent(kind, [card], lang))[0] ?? null : null;
 	};
 	const cardWhere = (kind: Kind, id: string, userId: string) => ({ user_id: userId, kind, ref_id: id });
 
 	/** The cards due now, per kind, oldest first */
-	const due = async (userId: string, kinds: readonly Kind[] = KINDS) => {
+	const due = async (userId: string, lang: string, kinds: readonly Kind[] = KINDS) => {
 		const live = (kinds: Kind[], limit: number) => database('review_cards').where('user_id', userId).whereIn('kind', kinds)
 			.where('due', '<=', database.fn.now()).whereNull('suspended_at').orderBy('due').limit(limit);
-		const entries = await Promise.all(kinds.map(async (k) => [k, await withContent(k, await live([k], CAP[k] + 20))] as const));
+		const entries = await Promise.all(kinds.map(async (k) => [k, await withContent(k, await live([k], CAP[k] + 20), lang)] as const));
 		return Object.fromEntries(entries) as Record<Kind, any[]>;
 	};
 
@@ -334,14 +339,16 @@ export function registerReviewRoutes(router: any, context: any) {
 		const userId = userOf(req);
 		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 		const lang = clean(req.query?.lang, 8) || 'vi';
-		let rows = (await due(userId, ['word'])).word.slice(0, CAP.word);
+		let rows = (await due(userId, lang, ['word'])).word.slice(0, CAP.word);
 		const early = !rows.length;
 		// Ahead of the date: the words reviewed longest ago (never first), so round after round goes through them all
 		if (early) rows = await withContent('word', await database('review_cards as c').where({ 'c.user_id': userId, 'c.kind': 'word' }).whereNull('c.suspended_at')
-			.select('c.*').orderByRaw("(SELECT max(g.date_created) FROM review_log g WHERE g.user_id = c.user_id AND g.card_kind = 'word' AND g.card_id = c.ref_id) ASC NULLS FIRST").orderBy('c.due').limit(CAP.word));
+			.select('c.*').orderByRaw("(SELECT max(g.date_created) FROM review_log g WHERE g.user_id = c.user_id AND g.card_kind = 'word' AND g.card_id = c.ref_id) ASC NULLS FIRST").orderBy('c.due').limit(CAP.word), lang);
 		await scan(rows.map((r: any) => [r.word, ...(r.forms || [])])).catch((e: unknown) => logger?.warn?.(`[daily-review] library scan failed: ${String(e)}`));
 		const items = await Promise.all(rows.map(async (r: any) => {
-			const line = await wordLine(r, Number(r.right_streak) || 0);
+			// Another video known to say this very meaning, one not met yet first; else the sentence saved, or any video that says the word
+			const known = Number(r.right_streak) >= 1 ? await otherPlace(database, r, userId, lang) : null;
+			const line = known ? { video_id: known.video_id, start: known.start, end: known.end, text: known.line! } : await wordLine(r, Number(r.right_streak) || 0);
 			const { meaning, pos } = await wordMeaning(r, lang);
 			const wrong = meaning ? (await wrongFor(r.word, meaning, pos, lang, 3)).slice(0, 3) : [];
 			const options = shuffle(meaning ? [meaning, ...wrong] : []).map((text, i) => ({ id: `o${i}`, text }));
@@ -351,6 +358,7 @@ export function registerReviewRoutes(router: any, context: any) {
 				word: r.shown, ipa: cleanIpa(r.ipa) || null, meaning, pos, line: line?.text || r.example || r.shown,
 				heard_as: heardIn(line?.text || r.example || r.shown, [r.shown, r.word, ...(r.forms || [])]),
 				line_tr: null, before: null, options, answer_id: options.find((o) => o.text === meaning)?.id ?? '', explain: null, answered: false,
+				...(known ? { place: known.id, place_token: tag(r.id, `place:learn:${known.id}`) } : {}),
 			};
 		}));
 		const ids = [...new Set(items.map((i) => i.video_id).filter(Boolean))];
@@ -407,7 +415,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		const lang = clean(req.query?.lang, 8) || 'vi';
 		const only = String(req.query?.kinds || '').split(',').filter((k): k is Kind => (KINDS as readonly string[]).includes(k));
 		const kinds: readonly Kind[] = only.length ? only : KINDS;
-		const by = await due(userId, kinds);
+		const by = await due(userId, lang, kinds);
 		const total = kinds.reduce((n, k) => n + by[k].length, 0);
 		// Round-robin over the kinds, each within its cap, so a session mixes them (never many of one kind in a row)
 		const queues = kinds.map((k) => by[k].slice(0, CAP[k]).map((r) => ({ k, r })));
@@ -493,7 +501,7 @@ export function registerReviewRoutes(router: any, context: any) {
 		const kind = String(req.body?.kind) as Kind;
 		const id = String(req.body?.id || '');
 		if (!KINDS.includes(kind) || !UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad request' });
-		const r = await cardRow(kind, id, userId);
+		const r = await cardRow(kind, id, userId, clean(req.body?.lang, 8) || 'vi');
 		if (!r) return res.status(404).json({ success: false, message: 'Not found' });
 		const listens = Math.max(1, Math.min(9, Math.round(Number(req.body?.listens) || 1)));
 		const choice = clean(req.body?.choice, 300);
@@ -535,6 +543,16 @@ export function registerReviewRoutes(router: any, context: any) {
 		const ahead = kind === 'word' && new Date(r.due).getTime() > Date.now();
 		if (ahead && !r.last_review) update.due = new Date(Date.now() + 86400000);
 		if (!(ahead && r.last_review && correct)) await database('review_cards').where(cardWhere(kind, id, userId)).update(update);
+		// The same answer kept by the word's meaning and the sentence it was heard in. Nothing written before the one
+		// listen = unaided; a word gone over ahead of its date, or taught again on My words, proves nothing new: only met there
+		const place = String(req.body?.place || ''), style = String(req.body?.style || '');
+		if ((heard || style === 'learn') && kind === 'word' && UUID_RE.test(place) && tag(id, `place:${style}:${place}`) === String(req.body?.place_token || '')) {
+			const d = heard ? diffWords(heard.toLowerCase(), typedRaw) : null;
+			await recordRecall(database, userId, place, {
+				from: heard ? 'recall' : 'learn', ahead, recognized: d ? d.total > 0 && d.right === d.total : correct, understood: choice ? tag(id, choice) === String(req.body?.token || '') : null,
+				listens, alone: style === 'blind' && !req.body?.slow, card: next,
+			}).catch((e: unknown) => logger?.error?.(`[daily-review] recall by meaning not kept: ${String(e)}`));
+		}
 		// A form's rule: how well its forms are held now (the bar on the rule's page)
 		if (kind === 'form') {
 			const l = await database('listening_lessons').select('skill_id').where('id', id).first();
@@ -552,8 +570,8 @@ export function registerReviewRoutes(router: any, context: any) {
 		// What the learner sees after answering: how it is really said, the meaning, the sentence
 		let reveal: Record<string, unknown> = {};
 		if (kind === 'word') {
-			const found = await meaningFor(database, r.word, clean(req.body?.lang, 8) || 'vi');
-			reveal = { shown: r.shown, meaning: ((clean(req.body?.lang, 8) || 'vi').startsWith('vi') && r.meaning) || found?.meaning || r.meaning, ipa: cleanIpa(r.ipa) || (await fromDict(r.word, clean(req.body?.lang, 8) || 'vi')).ipa, answers: [r.shown, found?.short, r.meaning ? shorten(String(r.meaning)) : null].filter(Boolean) };
+			const found = r.of ?? await meaningFor(database, r.word, clean(req.body?.lang, 8) || 'vi');
+			reveal = r.of ? { shown: r.shown, meaning: r.of.meaning, ipa: cleanIpa(r.ipa), answers: [r.shown, r.of.short] } : { shown: r.shown, meaning: ((clean(req.body?.lang, 8) || 'vi').startsWith('vi') && r.meaning) || found?.meaning || r.meaning, ipa: cleanIpa(r.ipa) || (await fromDict(r.word, clean(req.body?.lang, 8) || 'vi')).ipa, answers: [r.shown, found?.short, r.meaning ? shorten(String(r.meaning)) : null].filter(Boolean) };
 		}
 		else if (kind === 'form' || kind === 'clip') {
 			// a picked answer never loaded the clip
@@ -640,16 +658,18 @@ export function registerReviewRoutes(router: any, context: any) {
 		};
 		/** The saved row came from this passage (only such a row may be removed here) */
 		const fromHere = (table: string, row: any) => (table === 'user_words' ? row.source === 'intensive' && here.has(row.source_id) : here.has(row.sentence_id));
+		/** The card of a spot: a word may have one for each meaning, then the one saved here */
+		const savedOf = async (p: any) => { const rows = await database(p.table).where(p.where).orderBy('date_created'); return rows.find((x: any) => fromHere(p.table, x)) ?? rows[0]; };
 		const spots = items.map(spotOf);
 		for (const [i, p] of spots.entries()) {
 			if (!p || op === 'state' || (only && !only.has(i))) continue;
-			const row = await database(p.table).where(p.where).first();
-			if (op === 'add' && !row) await database(p.table).insert({ ...p.where, ...(await p.row()) }).onConflict(Object.keys(p.where)).ignore();
+			const row = await savedOf(p);
+			if (op === 'add' && !row) await database(p.table).insert({ ...p.where, ...(await p.row()) }).onConflict().ignore();
 			if (op === 'remove' && row && fromHere(p.table, row)) await database(p.table).where('id', row.id).delete();
 		}
 		const states: string[] = [];
 		for (const p of spots) {
-			const row = p ? await database(p.table).where(p.where).first() : null;
+			const row = p ? await savedOf(p) : null;
 			states.push(!p ? 'none' : !row ? 'out' : fromHere(p.table, row) ? 'in' : 'kept');
 		}
 		return res.json({ success: true, data: { states } });

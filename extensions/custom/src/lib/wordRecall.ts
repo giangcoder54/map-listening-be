@@ -6,10 +6,12 @@
  *   blind    the same, and nothing is written at all until the sentence has been heard once
  * The sentence always has the word in the sense the learner was taught: another video is used only when it is known to
  * say that sense (the same sense in lex_occurrences, or a word with one sense only), else the sentence of the lesson.
+ * Of several, a video the learner has not met the word in comes first.
  */
 import { coverOf, type Cover } from './burnedSubs';
 import { heardIn, wordQuestions } from './level/levelWords';
 import { cleanIpa } from './meanings';
+import { freshFirst, HEARABLE, videosMet } from './wordPlaces';
 
 type Db = any;
 export type RecallStyle = 'meaning' | 'heard' | 'blind';
@@ -18,6 +20,8 @@ export type Recall = {
 	style: RecallStyle; clip: { video_id: string; start: number; end: number }; burned: Cover;
 	word: string; heard: string; parts: string[]; ipa: string | null; meaning: string | null;
 	line_tr: string | null; line_mark: string | null; options: string[];
+	/** The place of the lexicon it plays, when it is one: what a right answer proves is kept by it (lib/senseListening.ts) */
+	place: string | null;
 };
 
 /**
@@ -34,26 +38,36 @@ export const partsOf = (text: string, heard: string | null): string[] | null => 
 	return parts.length > 1 ? parts : null;
 };
 
-/** Where the learner met the word and where else the same sense is said. Videos kept for tests are never used */
-async function placesOf(db: Db, r: any, userId: string): Promise<{ own: string | null; others: string[]; senses: number }> {
-	const { rows } = await db.raw(`
-		WITH e AS (SELECT id FROM lex_entries WHERE norm = :word),
-		mine AS (
-			SELECT o.id, o.sense_id, (t.meaning IS NOT DISTINCT FROM :meaning) AS same, c.saved_at
-			FROM lex_occurrences o JOIN e ON e.id = o.entry_id
+/**
+ * Where the learner met this meaning (else the lexicon's own place for it) and where else it can be heard: the videos they have not met it in first, then
+ * the one met longest ago (lib/wordPlaces.ts). `turn` = the streak, for a word with no history kept.
+ */
+async function placesOf(db: Db, r: any, userId: string, turn: number): Promise<{ own: string | null; others: string[]; senses: number }> {
+	const [mine, count] = await Promise.all([
+		db.raw(`
+			SELECT o.id, o.sense_id FROM lex_occurrences o JOIN lex_entries e ON e.id = o.entry_id AND e.norm = :word
 			LEFT JOIN learner_sense_contexts c ON c.occurrence_id = o.id AND c.sense_id = o.sense_id AND c.user_id = :userId
-			LEFT JOIN lex_sense_translations t ON t.sense_id = o.sense_id AND t.lang = 'vi-VN'
-			WHERE o.sense_id IS NOT NULL AND (c.user_id IS NOT NULL OR o.owner_id = :sourceId)
-			ORDER BY same DESC, c.saved_at NULLS LAST, o.id LIMIT 1
-		)
-		SELECT o.id, o.id = m.id AS own FROM mine m JOIN lex_occurrences o ON o.sense_id = m.sense_id
-		LEFT JOIN el_lessons l ON o.owner_type = 'el_lesson' AND l.id = o.owner_id
-		WHERE o.id = m.id OR (coalesce(l.source_video_id, o.source_video_id) IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM video_content_pool_uses u WHERE u.video_id = coalesce(l.source_video_id, o.source_video_id) AND u.pool = 'test')
-			AND NOT EXISTS (SELECT 1 FROM video_content_pool p WHERE p.video_id = coalesce(l.source_video_id, o.source_video_id) AND p.pool = 'test'))`,
-	{ word: r.word, meaning: r.meaning ?? null, userId, sourceId: r.source_id ?? null });
-	const senses = Number((await db.raw('SELECT count(*) AS n FROM lex_senses s JOIN lex_entries e ON e.id = s.entry_id WHERE e.norm = ?', [r.word])).rows[0]?.n) || 0;
-	return { own: rows.find((x: any) => x.own)?.id ?? null, others: rows.filter((x: any) => !x.own).map((x: any) => x.id), senses };
+			JOIN lex_senses s ON s.id = o.sense_id AND coalesce(s.merged_into, s.id) = kept_sense(:sense)
+			WHERE c.user_id IS NOT NULL OR o.owner_id = :sourceId OR o.owner_type = 'word'
+			ORDER BY (c.user_id IS NOT NULL) DESC, (o.owner_id = :sourceId) DESC NULLS LAST, c.saved_at NULLS LAST, (o.sense_id = :sense) DESC, o.id LIMIT 1`,
+		{ word: r.word, sense: r.sense_id ?? null, userId, sourceId: r.source_id ?? null }),
+		db.raw('SELECT count(*) AS n FROM lex_senses s JOIN lex_entries e ON e.id = s.entry_id WHERE e.norm = ? AND s.merged_into IS NULL', [r.word]),
+	]);
+	const own = mine.rows[0], senses = Number(count.rows[0]?.n) || 0;
+	if (!own) return { own: null, others: [], senses };
+	const [others, met] = await Promise.all([
+		db.raw(`SELECT o.id, sv.id AS video ${HEARABLE} AND o.sense_id = ? AND o.id <> ? ORDER BY o.id`, [own.sense_id, own.id]),
+		videosMet(db, userId, own.sense_id),
+	]);
+	return { own: own.id, others: freshFirst<{ id: string; video: string }>(others.rows, met, turn).map((x) => x.id), senses };
+}
+
+/** Another place of the same meaning for the "Review now" of My words, as a question; null when there is none to hear */
+export async function otherPlace(db: Db, r: any, userId: string, lang: string) {
+	const { others } = await placesOf(db, r, userId, Number(r.right_streak) || 0);
+	const asked = await wordQuestions(db, others.slice(0, 6), lang.includes('-') ? lang : lang === 'en' ? 'en-US' : 'vi-VN');
+	for (const id of others) { const q = asked.get(id); if (q?.video_id && q.line && q.heard_as) return q; }
+	return null;
 }
 
 /** The meaning was right on the day the word was taught */
@@ -91,7 +105,7 @@ export async function wordRecall(db: Db, r: any, userId: string, lang: string, t
 	const streak = Number(r.right_streak) || 0;
 	const forms = [r.shown, r.word, ...(r.forms || [])];
 	const full = lang.includes('-') ? lang : lang === 'en' ? 'en-US' : 'vi-VN';
-	const { own, others, senses } = await placesOf(db, r, userId);
+	const { own, others, senses } = await placesOf(db, r, userId, streak);
 	const style = recallStyle(streak, !!r.last_review, await learntRight(db, userId, own));
 	const asked = await wordQuestions(db, [own, ...others].filter(Boolean) as string[], full);
 	const q0 = own ? asked.get(own) : undefined;
@@ -103,22 +117,24 @@ export async function wordRecall(db: Db, r: any, userId: string, lang: string, t
 	const fromQuestion = (id: string | null): Recall | null => {
 		const q = id ? asked.get(id) : undefined;
 		const parts = q?.line ? partsOf(q.line, q.heard_as ?? null) : null;
-		return q && parts ? { ...base, clip: { video_id: q.video_id, start: q.start, end: q.end }, burned: q.burned, heard: q.heard_as!, parts, line_tr: q.line_tr ?? null, line_mark: q.line_mark ?? null } : null;
+		return q && parts ? { ...base, place: id, clip: { video_id: q.video_id, start: q.start, end: q.end }, burned: q.burned, heard: q.heard_as!, parts, line_tr: q.line_tr ?? null, line_mark: q.line_mark ?? null } : null;
 	};
 	const fromLine = async (line: Line | null): Promise<Recall | null> => {
 		const heard = line?.text ? heardIn(line.text, forms) : null;
 		const parts = line ? partsOf(line.text, heard) : null;
 		if (!line || !heard || !parts || await isTest(db, line.video_id)) return null;
 		const info = await lineInfo(db, line, full);
-		return { ...base, clip: { video_id: line.video_id, start: line.start, end: line.end }, burned: info.burned, heard, parts, line_tr: info.tr, line_mark: null };
+		return { ...base, place: null, clip: { video_id: line.video_id, start: line.start, end: line.end }, burned: info.burned, heard, parts, line_tr: info.tr, line_mark: null };
 	};
 
 	let out: Recall | null = null;
 	if (streak >= 1) {
-		// A different one each time there are several
-		for (let i = 0; i < others.length && !out; i++) out = fromQuestion(others[(streak + i) % others.length]!);
+		for (let i = 0; i < others.length && !out; i++) out = fromQuestion(others[i]!);
 		if (!out && senses <= 1) out = await fromLine(await tools.find(streak));
 	}
+	// The lexicon's own place with no video is read aloud: a word of one meaning is better heard in a video that says it
+	const aloud = !!own && !asked.get(own)?.video_id;
+	if (!out && aloud && senses <= 1) out = await fromLine(await tools.find(0)) ?? await fromLine(await tools.find(1));
 	out ??= fromQuestion(own);
 	out ??= await fromLine(await tools.find(0));
 	// A word of several senses with no sentence of its own is not asked in a video that may mean something else
@@ -127,5 +143,5 @@ export async function wordRecall(db: Db, r: any, userId: string, lang: string, t
 	// No video says it: the page reads its example aloud, else the word itself
 	const text = [r.example, r.shown].map((t) => String(t || '')).find((t) => partsOf(t, heardIn(t, forms)));
 	const heard = text ? heardIn(text, forms)! : String(r.shown);
-	return { ...base, clip: { video_id: '', start: 0, end: 0 }, burned: false, heard, parts: text ? partsOf(text, heard)! : ['', ''], line_tr: null, line_mark: null };
+	return { ...base, place: null, clip: { video_id: '', start: 0, end: 0 }, burned: false, heard, parts: text ? partsOf(text, heard)! : ['', ''], line_tr: null, line_mark: null };
 }

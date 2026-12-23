@@ -3,6 +3,7 @@
  *
  *   GET /dict/:word?lang=vi-VN   IPA, nghĩa tiếng Anh, ví dụ, và nghĩa theo ngôn ngữ nếu Wiktionary có.
  *                                 Dạng biến hình (did, buried) kèm nghĩa của từ gốc.
+ *                                 Từ có trong kho (lex_*) thì `meanings` là các nghĩa của kho, mỗi nghĩa một sense_id để lưu riêng.
  *                                 404 NOT_FOUND khi không có mục: giao diện tự dùng phương án dự phòng.
  *
  * Không cần đăng nhập, chỉ đọc. Kết quả ít đổi nên được cache 1 ngày ở trình duyệt và CDN.
@@ -35,7 +36,13 @@ export function registerDictRoutes(router: any, context: any) {
 
 			// Nghĩa theo ngôn ngữ người học (bảng word_meanings); dạng biến hình thì lấy của từ gốc
 			const wm = (word: string) => database('word_meanings').select('short', 'pos').where({ word, lang }).orderBy('ord').limit(3);
-			let meanings: any[] = await wm(w);
+			// Từ có trong kho: đúng các nghĩa người học được dạy và ôn, nghĩa ngừng dạy đứng sau
+			const inStore = async (word: string): Promise<any[]> => (await database.raw(`SELECT s.id AS sense_id, t.short, nullif(s.pos, 'phrase') AS pos
+				FROM lex_entries e JOIN lex_senses s ON s.entry_id = e.id AND s.merged_into IS NULL JOIN lex_sense_translations t ON t.sense_id = s.id AND split_part(t.lang, '-', 1) = ?
+				WHERE e.norm = ? ORDER BY s.teach DESC, e.homograph, s.ord LIMIT 6`, [lang, word])).rows;
+			let meanings: any[] = await inStore(w);
+			if (!meanings.length && doc.form_of?.lemma && doc.form_of.lemma !== w) meanings = await inStore(doc.form_of.lemma);
+			if (!meanings.length) meanings = await wm(w);
 			if (!meanings.length && doc.form_of?.lemma && doc.form_of.lemma !== w) meanings = await wm(doc.form_of.lemma);
 
 			res.set('Cache-Control', 'public, max-age=86400');
@@ -47,7 +54,7 @@ export function registerDictRoutes(router: any, context: any) {
 				senses: (doc.senses || []).map((s: any) => ({ g: s.g, ex: s.ex || null })),
 				// Bản dịch theo từng từ (Wiktionary dịch ít từ, nên thường là null)
 				tr: doc.tr?.[lang] ?? null,
-				meanings: meanings.map((m: any) => ({ short: m.short, pos: m.pos })),
+				meanings: meanings.map((m: any) => ({ short: m.short, pos: m.pos, sense_id: m.sense_id ?? null })),
 				form_of: doc.form_of ? { lemma: doc.form_of.lemma, tags: doc.form_of.tags || [], base: lemma } : null,
 				source: 'Wiktionary (CC BY-SA)',
 			} });

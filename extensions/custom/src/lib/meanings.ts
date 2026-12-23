@@ -93,7 +93,7 @@ export async function englishGlosses(database: Db, words: string[]): Promise<Map
 	const out = new Map<string, string>();
 	if (!words.length) return out;
 	const rows: any[] = await database('lex_entries as e').join('lex_senses as s', 's.entry_id', 'e.id').whereIn('e.norm', words.map((w) => w.toLowerCase()))
-		.whereNotNull('s.gloss_en').orderBy('s.ord').select('e.norm', 's.gloss_en');
+		.whereNotNull('s.gloss_en').whereNull('s.merged_into').orderBy([{ column: 's.teach', order: 'desc' }, 's.ord']).select('e.norm', 's.gloss_en');
 	const byNorm = new Map<string, string>();
 	for (const r of rows) if (!byNorm.has(r.norm)) byNorm.set(r.norm, r.gloss_en);
 	for (const w of words) { const g = byNorm.get(w.toLowerCase()); if (g) out.set(w, g); }

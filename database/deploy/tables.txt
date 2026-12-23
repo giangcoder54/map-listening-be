@@ -60,6 +60,7 @@ lex_occurrences lexicon
 lex_sense_translations lexicon
 lex_senses lexicon
 lex_sense_topics lexicon
+lex_example_checks lexicon
 word_meanings lexicon
 
 il_clip_picks derived
@@ -105,6 +106,9 @@ il_diag_votes user
 il_feedback user
 il_issues user
 il_results user
+il_notes user
+il_note_checks user
+il_review_marks user
 learn_item_seen user
 learner_profile user
 learner_skill user
@@ -234,6 +238,7 @@ wiktionary_en server
 listening_quota_clips server
 
 learn_answer_log log
+video_play_errors log
 price_clips_backup_20261112 log
 rate_hits log
 il_explain log

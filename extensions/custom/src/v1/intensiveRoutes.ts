@@ -26,7 +26,7 @@
  *   POST /intensive/explain                     { sentences: [{ sentence_id, typed }], lang } -> per sentence and missed word: the IPA of it and of what
  *                                               was typed (dictionary), and the AI's one-line reason (diff, why). One AI call for the whole
  *                                               attempt; cached per sentence in il_explain when the AI answered (lib/ilExplain.ts)
- *   GET  /intensive/word-clips?word=&not=       the word said in other videos (subtitle lines, one per channel), to hear it more
+ *   GET  /intensive/word-clips?word=&not=       the word (or a phrase of up to six words) said in other videos (subtitle lines, one per channel), to hear it more
  *   POST /intensive/attempts/:id/finish         -> the passage's result, the labels, XP
  *   GET  /intensive/review                      Review cards due: the sentence's video and times, never its text
  *   POST /intensive/review/answer               { sentence_id, typed, listens, slow? } -> checked, next review in days
@@ -40,6 +40,8 @@ import { namedMoves } from '../lib/level/levelQuestions';
 import { clientIp, isLimited } from '../lib/rateLimit';
 import { dueReviews } from '../lib/reviewDue';
 import { plainTr, subsOfLines } from '../lib/lines';
+import type { GistPoint } from '../lib/ilNotes';
+import { selfStateOf } from './intensiveSelfRoutes';
 import { bindIlVersion, ilVersionOf, type IlDeliveredContent } from '../lib/ilAttemptContent';
 import { sameAs } from '../lib/ilParts';
 import { IL, FUNCTION_WORDS, LABELS, diffWords, hintOf, isRight, labelMisses, likelyUnknown, withChunks, rankOf, sameWord, toConfirm, type Heard, sentenceLabel, tokens, type Label, type Trap, labelCounts } from '../lib/intensive';
@@ -269,6 +271,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 				options: (lesson.gist_options ?? []).map((text: string, i: number) => pickOr(tr, `gist_o${i}`, text)),
 				answer: lesson.gist_answer, explain: pickOr(tr, 'gist_explain', lesson.gist_explain), sentences: lesson.gist_sentences ?? [],
 			},
+			...(lesson.self_review && lesson.gist_points?.length ? { points: (lesson.gist_points as GistPoint[]).map((p) => ({ ...p, text: pickOr(tr, `gp:${p.id}`, p.text) ?? p.text })) } : {}),
 			lesson: { accent: lesson.accent ?? null, level9: lesson.level9 ?? null },
 			sentences: rows.map(({ localized_sub, ...row }: any) => ({
 				...row, traps: trapsOf(row, tr), sub: localized_sub ? plainTr(localized_sub) : null,
@@ -295,6 +298,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		return res.json({ success: true, data: {
 			last_result: last?.seq ?? null,
 			open: !!open,
+			// Notes and self-review instead of the gist question; needs a saved go, so guests keep the usual flow
+			self_review: !!userId && (content ? !!content.points : !!l.self_review && !!l.gist_points?.length),
 			id: l.id, short_id: l.short_id, slug: l.slug, title: pickOr(tr, 'title', l.title), level: l.level9 ?? l.level * 3 - 1, intro: pickOr(tr, 'intro', l.intro), focus: l.focus, channel: l.channel_name,
 			// "Khám phá": what the video teaches, shown on the result (not to a learner the passage is locked for)
 			explore: locked ? null : pickOr(tr, 'explore', l.explore ?? null),
@@ -339,7 +344,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const prior = issued.continuing ? await rowsOf(a, langOf(req), content) : null;
 		const resume = prior?.rows.some(Boolean) ? { ...prior, gist_first: a.gist_choice ?? null } : undefined;
 		return res.json({ success: true, data: {
-			attempt_id: a.id, seq: a.seq, resume, playback: content ? playbackOf(content) : undefined,
+			attempt_id: a.id, seq: a.seq, resume, playback: content ? playbackOf(content) : undefined, self: await selfStateOf(database, a, content),
 		} });
 	}));
 
@@ -405,13 +410,13 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		if (!(await mayRead(req, l.id, !!l.is_premium))) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
 		const tr = await trOf(l.id, langOf(req));
 		const items = await database('il_vocab as v').join('il_sentences_v as s', function (this: any) { this.on('s.lesson_id', 'v.lesson_id').andOn('s.n', 'v.sentence_n'); })
-			.select('v.id', 'v.term', 'v.forms', 'v.kind', 'v.meaning', 's.id as sentence_id', 's.n', 's.text', 's.start_ms', 's.end_ms')
+			.select('v.id', 'v.term', 'v.forms', 'v.kind', 'v.meaning', database.raw('user_word_sense(lower(v.term), s.id, v.meaning) AS sense_id'), 's.id as sentence_id', 's.n', 's.text', 's.start_ms', 's.end_ms')
 			.where('v.lesson_id', l.id).orderBy('s.n').orderBy('v.date_created');
 		// A single word also shows how it sounds
 		const words = items.map((v: any) => wordKey(v.term)).filter((w: string | null): w is string => !!w && !w.includes(' '));
 		const ipa = new Map<string, string | null>((words.length ? await database('wiktionary_en').select('w', 'doc').whereIn('w', words) : []).map((r: any) => [r.w, cleanIpa(r.doc?.ipa)]));
 		return res.json({ success: true, data: items.map((v: any) => ({
-			id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, meaning: pickOr(tr, `vocab:${v.id}`, v.meaning), ipa: ipa.get(wordKey(v.term) || '') ?? null,
+			id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, meaning: pickOr(tr, `vocab:${v.id}`, v.meaning), ipa: ipa.get(wordKey(v.term) || '') ?? null, sense_id: v.sense_id,
 			sentence_id: v.sentence_id, n: v.n, example: v.text, start: v.start_ms, end: v.end_ms,
 		})) });
 	}));
@@ -778,8 +783,9 @@ export function registerIntensiveRoutes(router: any, context: any) {
 	/** A word heard in other videos of the library (other speakers): up to 5 subtitle lines, one per channel */
 	router.get('/intensive/word-clips', wrap('word-clips', async (req, res) => {
 		const word = String(req.query?.word || '').toLowerCase().replace(/[‘’]/g, "'").trim();
-		if (!/^[a-z][a-z']{1,29}$/.test(word)) return res.status(400).json({ success: false, message: 'Bad word' });
+		if (!/^[a-z][a-z']*( [a-z][a-z']*){0,5}$/.test(word) || word.length < 2 || word.length > 60) return res.status(400).json({ success: false, message: 'Bad word' });
 		const not = String(req.query?.not || '');
+		const phrase = word.includes(' ');
 		// A common word: drawn from the lines picked ahead (word_clip_picks), not sorted out of tens of thousands
 		const picked = await database.raw(`
 			SELECT video_id, channel, start_ms AS start, end_ms AS "end", text FROM word_clip_picks
@@ -797,10 +803,10 @@ export function registerIntensiveRoutes(router: any, context: any) {
 			SELECT * FROM (
 				SELECT DISTINCT ON (sv.channel_name) tl.video_id, sv.channel_name AS channel, tl.start_ms AS start, tl.end_ms AS "end", tl.text
 				FROM transcript_lines tl JOIN source_videos sv ON sv.youtube_video_id = tl.video_id
-				WHERE tl.tsv @@ to_tsquery('simple', ?) AND tl.text ~* ? AND tl.video_id <> ?
+				WHERE tl.tsv @@ ${phrase ? 'phraseto_tsquery' : 'to_tsquery'}('simple', ?) AND tl.text ~* ? AND tl.video_id <> ?
 					AND tl.end_ms - tl.start_ms BETWEEN 800 AND 9000
 				ORDER BY sv.channel_name, length(tl.text)
-			) x ORDER BY random() LIMIT 5`, [indexWord(word), re, not]);
+			) x ORDER BY random() LIMIT 5`, [phrase ? word : indexWord(word), re, not]);
 		return res.json({ success: true, data: { word, items: rows } });
 	}));
 
@@ -809,6 +815,8 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const a = await ownAttempt(req);
 		if (!userId || !a) return res.status(404).json({ success: false, message: 'Not found' });
 		const content = await ilVersionOf(database, a.id);
+		// Self-review: finishing opens the points, so both notes come first
+		if (content?.points && !(await database('il_notes').where({ attempt_id: a.id, round: 2 }).first('round'))) return res.status(409).json({ success: false, message: 'Notes missing' });
 		const rows = content
 			? await database('il_results').where('attempt_id', a.id).select('sentence_id', 'round', 'words_right', 'words_total', 'labels')
 			: await database('il_results as r').join('il_sentences_v as s', 's.id', 'r.sentence_id')
@@ -907,7 +915,7 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const span = Math.max(1, Math.round((new Date(a.finished_at).getTime() - new Date(a.date_created).getTime()) / 60000));
 		// A whole video may be done over several days: never more than two minutes a sentence typed
 		const minutes = Math.min(span, Math.max(1, rows.filter(Boolean).length * 2));
-		return res.json({ success: true, data: { id: a.id, seq: a.seq, lesson_id: a.lesson_id, finished_at: a.finished_at, minutes, playback: content ? playbackOf(content) : undefined, gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, rows, subs, ...(await mainOf(userId!)) } });
+		return res.json({ success: true, data: { id: a.id, seq: a.seq, lesson_id: a.lesson_id, finished_at: a.finished_at, minutes, playback: content ? playbackOf(content) : undefined, self: await selfStateOf(database, a, content), gist_right: a.gist_right, gist: { first: a.gist_choice ?? null, second: a.gist_choice2 ?? null }, rows, subs, ...(await mainOf(userId!)) } });
 	};
 	router.get('/intensive/attempts/:id', wrap('attempt', async (req, res) => attemptResult(req, res, await ownAttempt(req))));
 	/** The same by the learner's go number at the passage: /intensive/lessons/you-cant-unboil-an-egg/results/3 */

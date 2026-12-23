@@ -116,3 +116,9 @@
 2027-04-18_clip_end_and_line_merge.sql
 2027-04-19_sense_cefr.sql
 2027-04-20_burned_subs_band.sql
+2027-04-21_il_self_review.sql
+2027-04-22_word_examples.sql
+2027-04-23_sense_review_history.sql
+2027-04-24_video_play_errors.sql
+2027-04-25_sense_teaching.sql
+2027-04-26_words_by_sense.sql

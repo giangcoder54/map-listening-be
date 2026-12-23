@@ -2,7 +2,7 @@
  * The video library seen by topic, channel and level (/admin/library). Admins and content editors.
  *
  *   GET    /admin/library/meta                   topics, content types, counts (untagged, broken...)
- *   GET    /admin/library/videos                 ?page&limit&q&channel&topic&type&level_min&level_max
+ *   GET    /admin/library/videos                 ?page&limit&q (title, channel, YouTube link or id)&state=used|unused|todo&channel&topic&type&level_min&level_max
  *                                                &subs=manual|asr&flag=untagged|broken|low|pick|manual
  *                                                &why=no_transcript|broken|no_clips|no_lessons|review
  *                                                &ids=a,b&sort=new|level|level_desc|length
@@ -25,6 +25,7 @@ import { isStaff } from '../lib/staff';
 import { CONTENT_TYPES, EFFECTIVE, aiTag, computeSignals, relevel } from '../lib/videoTags';
 import { aiConfigured } from '../lib/ai';
 import { reasonsOf, usageFacts } from './adminVideoUsageRoutes';
+import { VIDEO_STATE, youtubeIdOf } from '../lib/videoContent';
 
 const UUID = /^[0-9a-f-]{36}$/i;
 const int = (v: any, d: number, min: number, max: number) => Math.min(max, Math.max(min, Number.parseInt(v, 10) || d));
@@ -71,7 +72,10 @@ export function registerAdminLibraryRoutes(router: any, context: any) {
 		const where: string[] = [];
 		const args: any[] = [];
 		const s = (k: string) => String(req.query[k] ?? '').trim();
-		if (s('q')) { where.push('(v.title ILIKE ? OR v.channel_name ILIKE ?)'); args.push(`%${s('q')}%`, `%${s('q')}%`); }
+		const yt = youtubeIdOf(s('q'));
+		if (VIDEO_STATE[s('state')]) where.push(`(${VIDEO_STATE[s('state')]})`);
+		if (yt) { where.push('(v.youtube_video_id = ? OR v.title ILIKE ?)'); args.push(yt, `%${s('q')}%`); }
+		else if (s('q')) { where.push('(v.title ILIKE ? OR v.channel_name ILIKE ?)'); args.push(`%${s('q')}%`, `%${s('q')}%`); }
 		if (s('channel')) { where.push('v.channel_name = ?'); args.push(s('channel')); }
 		if (s('topic') === '_none') where.push(`${EFFECTIVE.topic} IS NULL`);
 		else if (s('topic')) {

@@ -342,7 +342,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			if (choice < 0 || choice >= question.options.length) return res.status(400).json({ success: false, message: 'Bad answer' });
 			const right = choice === question.key.answer;
 			if (!attempt.finished_at) {
-				await database.raw(`UPDATE el_attempts SET answers = answers || jsonb_build_object(?::text, jsonb_build_object('choice', ?::int, 'right', ?::boolean))
+				await database.raw(`UPDATE el_attempts SET answers = answers || jsonb_build_object(?::text, jsonb_build_object('choice', ?::int, 'right', ?::boolean, 'at', now()))
 					WHERE id = ? AND finished_at IS NULL AND NOT jsonb_exists(answers, ?)`, [id, choice, right, attempt.id, id]);
 			}
 			return res.json({ success: true, data: { right, ...question.key } });
@@ -357,7 +357,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const right = choice === q.answer;
 		if (attempt && attempt.lesson_id === q.lesson_id && !attempt.finished_at) {
 			// The first answer counts
-			await database.raw(`UPDATE el_attempts SET answers = answers || jsonb_build_object(?::text, jsonb_build_object('choice', ?::int, 'right', ?::boolean))
+			await database.raw(`UPDATE el_attempts SET answers = answers || jsonb_build_object(?::text, jsonb_build_object('choice', ?::int, 'right', ?::boolean, 'at', now()))
 				WHERE id = ? AND finished_at IS NULL AND NOT jsonb_exists(answers, ?)`, [id, choice, right, attempt.id, id]);
 		}
 		return res.json({ success: true, data: {
@@ -540,9 +540,8 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			database('el_vocab').where('lesson_id', l.id).orderBy('n'),
 			database('el_notes').where('lesson_id', l.id).orderBy('n'),
 			trOf(l.id, lang),
-			userId ? database('user_words').select('word').where('user_id', userId) : [],
+			userId ? savedVocab(userId, l.id) : new Set<string>(),
 		]);
-		const savedSet = new Set(saved.map((r: any) => r.word));
 		const ipaMap = await ipaOf(vocab.filter((v: any) => v.kind !== 'grammar').map((v: any) => v.term));
 		// The whole video's lines once: the range, and the vocabulary examples cut from it
 		const all = await linesOf(database, l.source_video_id, Math.min(l.start_ms, ...vocab.map((v: any) => v.at_start ?? l.start_ms)), Math.max(l.end_ms, ...vocab.map((v: any) => v.at_end ?? (v.at_start ?? 0) + 1)));
@@ -557,7 +556,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			vocab: vocab.map((v: any) => {
 				const eg = v.at_start != null ? within(v.at_start, v.at_end ?? v.at_start + 1) : [];
 				return { id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, ipa: ipaMap.get(wordKey(v.term) || '') ?? null, meaning: pick(tr, `vocab:${v.n}`, v.meaning),
-					example: eg.map((c) => c.text).join(' ') || null, at: eg.length ? { start: Math.min(...eg.map((c) => c.start)), end: Math.max(...eg.map((c) => c.end)) } : null, saved: savedSet.has(wordKey(v.term)) };
+					example: eg.map((c) => c.text).join(' ') || null, at: eg.length ? { start: Math.min(...eg.map((c) => c.start)), end: Math.max(...eg.map((c) => c.end)) } : null, saved: saved.has(v.id) };
 			}).filter((v: any) => v.meaning),
 			notes: notes.map((n: any) => ({ id: n.id, term: n.term, forms: n.forms || [], kind: n.kind, explain: pick(tr, `note:${n.n}`, n.explain), extra: pick(tr, `note_extra:${n.n}`, n.extra) })).filter((n: any) => n.explain),
 			// The transcript with its translation; `tr` is null when this language has none yet
@@ -587,6 +586,15 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		return res.json({ success: true });
 	}));
 
+	/** The lesson's words the learner has saved, by the meaning they have in this lesson */
+	const savedVocab = async (userId: string, lessonId: string): Promise<Set<string>> => {
+		const vocab: any[] = await database('el_vocab').where('lesson_id', lessonId).select('id', 'term', 'meaning');
+		const { rows } = await database.raw(`SELECT v.id FROM unnest(?::uuid[], ?::text[], ?::text[]) AS v(id, word, meaning)
+			JOIN user_words u ON u.user_id = ? AND u.word = v.word AND kept_sense(u.sense_id) IS NOT DISTINCT FROM user_word_sense(v.word, v.id, v.meaning)`,
+		[vocab.map((v) => v.id), vocab.map((v) => wordKey(v.term) || ''), vocab.map((v) => v.meaning), userId]);
+		return new Set(rows.map((r: any) => r.id));
+	};
+
 	router.post('/extensive/vocab/:id/save', wrap('save', async (req, res) => {
 		const userId = userOf(req);
 		const id = String(req.params.id);
@@ -597,7 +605,11 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			.select('v.*', 'sv.youtube_video_id', 'l.source_video_id').where('v.id', id).first();
 		const word = v ? wordKey(v.term) : null;
 		if (!v || !word) return res.status(404).json({ success: false, message: 'Not found' });
-		if (req.body?.saved === false) await database('user_words').where({ user_id: userId, word }).delete();
+		if (req.body?.saved === false) {
+			// Only the meaning of this lesson: another meaning of the word keeps its card
+			const [{ sense }] = (await database.raw('SELECT user_word_sense(?, ?, ?) AS sense', [word, v.id, v.meaning])).rows;
+			await database('user_words').where({ user_id: userId, word }).whereRaw('kept_sense(sense_id) IS NOT DISTINCT FROM ?::uuid', [sense]).delete();
+		}
 		else {
 			const eg = v.at_start != null ? await linesOf(database, v.source_video_id, v.at_start, v.at_end ?? v.at_start + 1) : [];
 			const ipa = v.kind === 'grammar' ? null : (await ipaOf([v.term])).get(word) ?? null;
@@ -605,7 +617,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 				user_id: userId, word, shown: v.term, forms: v.forms || [], meaning: v.meaning, ipa, source: 'extensive', source_id: v.id,
 				video_id: v.youtube_video_id, start_ms: eg.length ? Math.min(...eg.map((c) => c.start)) : v.at_start, end_ms: eg.length ? Math.max(...eg.map((c) => c.end)) : v.at_end,
 				example: eg.map((c) => c.text).join(' ') || null,
-			}).onConflict(['user_id', 'word']).ignore();
+			}).onConflict().ignore();
 		}
 		return res.json({ success: true, data: null });
 	}));

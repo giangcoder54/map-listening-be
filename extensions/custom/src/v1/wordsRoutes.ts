@@ -3,11 +3,15 @@
  * or added by itself when they did not know it (an Intensive result, the diagnostic test), in one store (user_words, migration 2026-11-20_user_words.sql) its schedule is a card in review_cards; reviewing is /review (v1/reviewRoutes.ts).
  *
  *   GET  /words                 ?q=&stage=all|due|new|learning|known&sort=new|due|az&page=&limit=  the list, with counts
- *   GET  /words/saved           ?w=a,b,c  which of these words are saved (for bookmark buttons)
- *   POST /words                 { word, shown?, meaning?, ipa?, source, source_id?, video_id?, start_ms?, end_ms?, example?, forms? }
- *                               saves a word (once; a word already saved keeps its card, made by a trigger). Meaning and IPA come from
+ * One row is one meaning of a word, with its own card (migration 2027-04-26_words_by_sense.sql).
+ *   GET  /words/saved           ?w=a,b|<sense id>,c  which of these are saved (for bookmark buttons): a word in any meaning, or that one
+ *   POST /words                 { word, sense_id?, shown?, meaning?, ipa?, source, source_id?, video_id?, start_ms?, end_ms?, example?, forms? }
+ *                               saves a meaning (once; one already saved keeps its card, made by a trigger). Without sense_id the
+ *                               database finds the meaning (user_word_sense: the lesson's, the one written the same, the first). Meaning and IPA come from
  *                               the dictionary when the caller has none.
- *   POST /words/remove          { word }
+ *                               A sense_id of the word's base form ("stressed" looked up as "stress") saves the base form, heard as the word.
+ *   POST /words/remove          { word, sense_id?, source_id?, meaning? }  one meaning, never the others: the one given, else the one
+ *                               saving would pick, else the last one saved
  *
  * A word's stage: new (never reviewed), learning, known (held for 21 days or more).
  */
@@ -17,6 +21,7 @@ import { wordKey } from '../lib/dict';
 import { newWordsLeft } from '../lib/level/levelWords';
 import { UUID_RE } from '../lib/lessons';
 import { QUESTION_ISSUES, type IssueDelivery } from '../lib/issueDelivery';
+import { withSense } from '../lib/savedWords';
 import { cleanIpa, englishGlosses, meaningFor, meaningsOf, VIETNAMESE } from '../lib/meanings';
 
 const SOURCES = ['extensive', 'intensive', 'dict'];
@@ -51,9 +56,10 @@ export function registerWordsRoutes(router: any, context: any) {
 		}
 	};
 	const userOf = (req: any) => (req.accountability?.user as string | undefined) || null;
+	const senseOf = (v: unknown) => (UUID_RE.test(String(v || '')) ? String(v).toLowerCase() : null);
 	const stageOf = (r: any) => (!r.last_review ? 'new' : Number(r.stability) >= KNOWN_DAYS ? 'known' : 'learning');
 	const item = (r: any) => ({
-		id: r.id, word: r.word, shown: r.shown, meaning: r.meaning, ipa: cleanIpa(r.ipa), source: r.source,
+		id: r.id, word: r.word, sense_id: r.sense_id ?? null, shown: r.shown, meaning: r.meaning, ipa: cleanIpa(r.ipa), source: r.source,
 		video_id: r.video_id, start: r.start_ms, end: r.end_ms, example: r.example,
 		stage: stageOf(r), due: r.due, saved_at: r.date_created,
 	});
@@ -69,15 +75,15 @@ export function registerWordsRoutes(router: any, context: any) {
 		// The schedule of a word is its card in review_cards (the one table of every review card)
 		const list = database('user_words as w').leftJoin('review_cards as c', function (this: any) { this.on('c.ref_id', 'w.id').andOn('c.kind', database.raw("'word'")); })
 			.select('w.*', 'c.due', 'c.stability', 'c.last_review').where('w.user_id', userId);
-		if (q) list.where((w: any) => w.where('w.word', 'like', `%${q}%`).orWhereRaw('lower(w.meaning) like ?', [`%${q}%`]));
+		if (q) list.where((w: any) => w.where('w.word', 'like', `%${q}%`).orWhereRaw('lower(w.meaning) like ?', [`%${q}%`])
+			.orWhereRaw('EXISTS (SELECT 1 FROM lex_sense_translations t WHERE t.sense_id = kept_sense(w.sense_id) AND lower(t.meaning) like ?)', [`%${q}%`]));
 		if (filter === 'due') list.where('c.due', '<=', database.fn.now());
 		else if (filter === 'new') list.whereNull('c.last_review');
 		else if (filter === 'learning') list.whereNotNull('c.last_review').where('c.stability', '<', KNOWN_DAYS);
 		else if (filter === 'known') list.whereNotNull('c.last_review').where('c.stability', '>=', KNOWN_DAYS);
 		// Without a search the number of the list is one of the counts below; with one it is counted on its own
 		const searched = q ? Number((await list.clone().clearSelect().count('* as n').first())?.n || 0) : null;
-		list.orderBy(sort === 'az' ? [{ column: 'w.word' }] : sort === 'due' ? [{ column: 'c.due' }, { column: 'w.word' }] : [{ column: 'w.date_created', order: 'desc' }]);
-		const rows = await list.limit(limit).offset((page - 1) * limit);
+		list.orderBy(sort === 'az' ? [{ column: 'w.word' }, { column: 'w.date_created' }] : sort === 'due' ? [{ column: 'c.due' }, { column: 'w.word' }] : [{ column: 'w.date_created', order: 'desc' }]);
 		const c = (await database.raw(`SELECT count(*)::int AS all,
 				count(*) FILTER (WHERE c.due <= now())::int AS due,
 				min(c.due) FILTER (WHERE c.due > now()) AS next_due,
@@ -88,22 +94,29 @@ export function registerWordsRoutes(router: any, context: any) {
 		const total = searched ?? Number(c[['due', 'new', 'learning', 'known'].includes(filter) ? filter : 'all']);
 		// The meaning is shown in the learner's language now, not the one it was saved in (the saved text is the last fallback)
 		const l = String(req.query?.lang || 'vi').slice(0, 2).toLowerCase();
-		const meanings = await meaningsOf(database, rows.map((r: any) => r.word), l);
+		const rows = await withSense(database, await list.limit(limit).offset((page - 1) * limit) as any[], String(req.query?.lang || 'vi'));
+		// A word the lexicon does not have: the dictionary's, by the word
+		const meanings = await meaningsOf(database, rows.filter((r) => !r.of).map((r) => r.word), l);
 		// Another language never falls back to a Vietnamese line: phrases have their English gloss in the lexicon
 		const vi = l === 'vi';
-		const glosses = vi ? new Map<string, string>() : await englishGlosses(database, rows.filter((r: any) => !meanings.has(r.word)).map((r: any) => r.word));
+		const glosses = vi ? new Map<string, string>() : await englishGlosses(database, rows.filter((r: any) => !r.of && !meanings.has(r.word)).map((r: any) => r.word));
 		const saved = (text: string | null) => (vi || !text || !VIETNAMESE.test(text) ? text : null);
-		const items = rows.map((r: any) => ({ ...item(r), meaning: meanings.get(r.word) || glosses.get(r.word) || saved(r.meaning) }));
+		const items = rows.map((r: any) => ({ ...item(r), meaning: r.of?.meaning || meanings.get(r.word) || glosses.get(r.word) || saved(r.meaning) }));
 		c.new_left = await newWordsLeft(database, userId);
 		return res.json({ success: true, data: { items, total, page, limit, counts: c } });
 	}));
 
 	router.get('/words/saved', wrap('saved', async (req, res) => {
 		const userId = userOf(req);
-		const ws = String(req.query?.w || '').split(',').map((w) => wordKey(w)).filter((w): w is string => !!w).slice(0, 100);
-		if (!userId || !ws.length) return res.json({ success: true, data: { saved: [] } });
-		const rows = await database('user_words').select('word').where('user_id', userId).whereIn('word', ws);
-		return res.json({ success: true, data: { saved: rows.map((r: any) => r.word) } });
+		const asked = String(req.query?.w || '').split(',').slice(0, 100).map((k) => { const [w, sense] = k.split('|'); return { word: wordKey(w!), sense: senseOf(sense) }; }).filter((a) => a.word);
+		if (!userId || !asked.length) return res.json({ success: true, data: { saved: [] } });
+		// A meaning is saved whatever form of the word it was looked up by; one merged since is the meaning it became
+		const senses = [...new Set(asked.map((a) => a.sense).filter(Boolean))] as string[];
+		const kept = new Map<string, string>(senses.length ? (await database('lex_senses').whereIn('id', senses).select('id', database.raw('kept_sense(id) AS kept'))).map((r: any) => [r.id, r.kept]) : []);
+		const rows: any[] = await database('user_words').select('word', database.raw('kept_sense(sense_id) AS sense_id')).where('user_id', userId)
+			.where((x: any) => x.whereIn('word', asked.map((a) => a.word)).orWhereRaw('kept_sense(sense_id) = ANY(?::uuid[])', [[...kept.values()]]));
+		const saved = asked.filter((a) => rows.some((r) => (a.sense ? r.sense_id === kept.get(a.sense) : r.word === a.word)));
+		return res.json({ success: true, data: { saved: [...new Set(saved.map((a) => (a.sense ? `${a.word}|${a.sense}` : a.word)))] } });
 	}));
 
 	router.get('/words/senses/due', wrap('sense reviews due', async (req, res) => {
@@ -214,8 +227,13 @@ export function registerWordsRoutes(router: any, context: any) {
 		const userId = userOf(req);
 		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 		const b = req.body || {};
-		const word = wordKey(String(b.word || ''));
-		if (!word) return res.status(400).json({ success: false, message: 'Bad word' });
+		const typed = wordKey(String(b.word || ''));
+		if (!typed) return res.status(400).json({ success: false, message: 'Bad word' });
+		// The meaning asked for, when it is one of this word's or of its base form's
+		const asked = senseOf(b.sense_id) ? (await database.raw(`SELECT e.norm, kept_sense(s.id) AS sense FROM lex_senses s JOIN lex_entries e ON e.id = s.entry_id
+			WHERE s.id = ?::uuid AND (e.norm = ? OR EXISTS (SELECT 1 FROM lex_forms f WHERE f.entry_id = e.id AND f.form = ?)
+				OR EXISTS (SELECT 1 FROM wiktionary_en d WHERE d.w = ? AND d.doc->'form_of'->>'lemma' = e.norm))`, [senseOf(b.sense_id), typed, typed, typed])).rows[0] : null;
+		const word: string = asked?.norm ?? typed;
 		const source = SOURCES.includes(b.source) ? b.source : 'dict';
 		let meaning = clean(b.meaning, 400).trim() || null;
 		let ipa = clean(b.ipa, 80).trim() || null;
@@ -223,23 +241,32 @@ export function registerWordsRoutes(router: any, context: any) {
 			const d = await fromDict(database, word, b.lang);
 			meaning ||= d.meaning; ipa ||= d.ipa;
 		}
-		const forms = (Array.isArray(b.forms) ? b.forms : []).map((f: unknown) => wordKey(String(f || ''))).filter((f: string | null) => f && f !== word).slice(0, 8);
+		const forms = (Array.isArray(b.forms) ? b.forms : []).concat(typed).map((f: unknown) => wordKey(String(f || ''))).filter((f: string | null) => f && f !== word).slice(0, 8);
+		const sourceId = UUID_RE.test(String(b.source_id || '')) ? String(b.source_id) : null;
+		const sense = asked?.sense ?? (await database.raw('SELECT user_word_sense(?, ?, ?) AS sense', [word, sourceId, meaning])).rows[0].sense;
 		await database('user_words').insert({
-			user_id: userId, word, shown: clean(b.shown, 80).trim() || word, forms, meaning, ipa, source,
-			source_id: UUID_RE.test(String(b.source_id || '')) ? b.source_id : null,
+			user_id: userId, word, sense_id: sense, shown: clean(b.shown, 80).trim() || word, forms, meaning, ipa, source,
+			source_id: sourceId,
 			video_id: /^[\w-]{11}$/.test(String(b.video_id || '')) ? b.video_id : null,
 			start_ms: intOr(b.start_ms), end_ms: intOr(b.end_ms), example: clean(b.example, 400).trim() || null,
-		}).onConflict(['user_id', 'word']).ignore();
+		}).onConflict().ignore();
 		const row = await database('user_words as w').leftJoin('review_cards as c', function (this: any) { this.on('c.ref_id', 'w.id').andOn('c.kind', database.raw("'word'")); })
-			.select('w.*', 'c.due', 'c.stability', 'c.last_review').where({ 'w.user_id': userId, 'w.word': word }).first();
-		return res.json({ success: true, data: item(row) });
+			.select('w.*', 'c.due', 'c.stability', 'c.last_review').where({ 'w.user_id': userId, 'w.word': word }).orderByRaw('(kept_sense(w.sense_id) IS NOT DISTINCT FROM ?::uuid) DESC', [sense]).first();
+		return res.json({ success: true, data: { ...item(row), ...((of) => (of ? { meaning: of.meaning } : {}))((await withSense(database, [row], String(b.lang || 'vi')))[0]!.of) } });
 	}));
 
 	router.post('/words/remove', wrap('remove', async (req, res) => {
 		const userId = userOf(req);
 		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 		const word = wordKey(String(req.body?.word || ''));
-		if (word) await database('user_words').where({ user_id: userId, word }).delete();
+		const sense = senseOf(req.body?.sense_id);
+		if (sense) await database('user_words').where({ user_id: userId }).whereRaw('kept_sense(sense_id) = kept_sense(?)', [sense]).delete();
+		else if (word) {
+			const sourceId = UUID_RE.test(String(req.body?.source_id || '')) ? String(req.body.source_id) : null;
+			const row = await database('user_words').where({ user_id: userId, word })
+				.orderByRaw('(kept_sense(sense_id) IS NOT DISTINCT FROM user_word_sense(?, ?, ?)) DESC, date_created DESC', [word, sourceId, clean(req.body?.meaning, 400).trim() || null]).first('id');
+			if (row) await database('user_words').where('id', row.id).delete();
+		}
 		return res.json({ success: true, data: null });
 	}));
 }

@@ -14,7 +14,7 @@ const same = (a: unknown, b: unknown) => flat(a).toLowerCase() === flat(b).toLow
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' ? JSON.parse(v) : []);
 
 /** Which stored question the learner's question is, and what can be edited of it */
-type Target =
+export type Target =
 	| { src: 'word'; sense: string; entry: string }
 	| { src: 'el'; id: string; lesson: string }
 	| { src: 'gist'; lesson: string }
@@ -53,7 +53,7 @@ export async function askNow(db: Db, box: Box, id: string): Promise<{ values: Re
 	return read(db, t);
 }
 
-async function read(db: Db, t: Target): Promise<{ values: Record<string, unknown> | null; reason: string | null }> {
+export async function read(db: Db, t: Target): Promise<{ values: Record<string, unknown> | null; reason: string | null }> {
 	if (t.src === 'word') {
 		const r = await db('lex_sense_translations').where({ sense_id: t.sense, lang: BASE }).first('short');
 		return { values: { short: r?.short ?? '' }, reason: null };
@@ -70,10 +70,32 @@ async function read(db: Db, t: Target): Promise<{ values: Record<string, unknown
 		const q = await db('test_questions').where('id', t.id).first('prompt', 'options', 'answer', 'explain');
 		return q ? { values: { prompt: q.prompt, options: list(q.options), right: q.answer, explain: q.explain ?? '' }, reason: null } : { values: null, reason: 'Không tìm thấy câu test' };
 	}
-	const c = await db('listening_clips').where('id', t.id).first('answer', 'accept_also', 'answer_format');
+	const c = await db('listening_clips').where('id', t.id).first('answer', 'accept_also', 'answer_format', 'transcript');
 	if (!c) return { values: null, reason: 'Không tìm thấy câu của Kho' };
 	if (c.answer_format === 'choice') return { values: null, reason: 'Câu hỏi của Kho phải sửa trong Kho bài tập, vì có bản nháp và duyệt' };
-	return { values: { answer: c.answer ?? '', accept_also: c.accept_also ?? '' }, reason: null };
+	return { values: { answer: c.answer?.trim() || bracketOf(c.transcript), accept_also: c.accept_also ?? '' }, reason: null };
+}
+
+/** Most clips have no `answer` of their own: the learner fills the [bracketed] words of the transcript (lib/lessons.ts answerOf) */
+const bracketOf = (transcript: unknown) => flat(/\[([^\]]+)\]/.exec(String(transcript ?? ''))?.[1]);
+/** The same words with the brackets round `answer`; null when they do not say it */
+export function rebracket(text: string, answer: string): string | null {
+	const plain = text.replace(/[[\]]/g, '');
+	const m = new RegExp(`(?<![\\w'’])${answer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}(?![\\w'’])`, 'i').exec(plain);
+	return m ? `${plain.slice(0, m.index)}[${m[0]}]${plain.slice(m.index + m[0].length)}` : null;
+}
+/** What to write so that a clip asks for `answer`: its own column when it has one, else the brackets move (in the cues too) */
+function clipAnswer(clip: { answer: string | null; transcript: string | null; cues: any }, answer: string): Record<string, unknown> {
+	if (clip.answer?.trim()) return { answer: answer.slice(0, 500) };
+	if (same(answer, bracketOf(clip.transcript))) return {};
+	const transcript = rebracket(String(clip.transcript ?? ''), answer);
+	if (!transcript) throw new ReportError('Chữ cần điền phải có trong câu được nói', 422);
+	const cues: { text: string }[] | null = Array.isArray(clip.cues) && clip.cues.length ? clip.cues : null;
+	if (!cues) return { transcript };
+	const at = cues.findIndex((q) => rebracket(q.text, answer));
+	if (at < 0) throw new ReportError('Chữ cần điền phải nằm gọn trong một dòng phụ đề của đoạn này', 422);
+	const next = cues.map((q, i) => ({ ...q, text: i === at ? rebracket(q.text, answer)! : q.text.replace(/[[\]]/g, '') }));
+	return { cues: JSON.stringify(next), transcript: next.map((q) => q.text.trim()).filter(Boolean).join(' ') };
 }
 
 /** Where a fix would show, in the words of the screen. `part`: the line, or the question */
@@ -174,9 +196,9 @@ async function fixLine(trx: Db, f: LineFix, actor: { id: string | null; admin: b
 	return { pending: false, places };
 }
 
-type AskFix = { prompt?: string; options?: string[]; right?: number; explain?: string; short?: string; answer?: string; accept_also?: string; expected: Record<string, unknown> }
+export type AskFix = { prompt?: string; options?: string[]; right?: number; explain?: string; short?: string; answer?: string; accept_also?: string; expected: Record<string, unknown> }
 
-async function fixAsk(trx: Db, t: Target, f: AskFix) {
+export async function fixAsk(trx: Db, t: Target, f: AskFix) {
 	const now = await read(trx, t);
 	if (!now.values) throw new ReportError(now.reason || 'Câu hỏi này không sửa ở đây được', 422);
 	if (JSON.stringify(now.values) !== JSON.stringify(f.expected)) throw new ReportError('Nội dung vừa được người khác sửa', 409);
@@ -208,7 +230,8 @@ async function fixAsk(trx: Db, t: Target, f: AskFix) {
 	} else {
 		const answer = flat(f.answer);
 		if (!answer) throw new ReportError('Đáp án cần có chữ', 422);
-		await trx('listening_clips').where('id', t.id).update({ answer: answer.slice(0, 500), accept_also: String(f.accept_also ?? '').split('\n').map(flat).filter(Boolean).join('\n') || null, date_updated: trx.fn.now() });
+		const clip = await trx('listening_clips').where('id', t.id).forUpdate().first('answer', 'transcript', 'cues');
+		await trx('listening_clips').where('id', t.id).update({ ...clipAnswer(clip, answer), accept_also: String(f.accept_also ?? '').split('\n').map(flat).filter(Boolean).join('\n') || null, date_updated: trx.fn.now() });
 	}
 }
 
