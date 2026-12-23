@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+
+Built the store once, on 2026-11-19. It cannot run again: el_vocab, which it reads, is gone (2027-04-30); a lesson's words are written by docs/giao-trinh/tools/lesson_vocab.py.
 """
 Build the lexicon (lex_* tables, migration 2026-12-04_lexicon.sql) from what the site already has.
 Spec: MapListeningProject/docs/lexicon-spec.md.

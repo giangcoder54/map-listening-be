@@ -21,10 +21,10 @@ const since = args[0] === '--since' ? args[1] : null
 if (since ? !/^\d{4}-\d\d-\d\d$/.test(since) : !args.length || args.some(a => !/^[0-9a-f-]{36}$/.test(a))) throw new Error('Give --since YYYY-MM-DD, or lesson ids')
 const where = since ? `date_created >= '${since}'` : `id in (${args.map(quote).join(',')})`
 
-// Parents before children
+// Parents before children. A lesson's words, patterns and line notes are links to the shared store (lesson_items): content_sync.mjs carries those
 const FEATURES = [
-	{ table: 'el_lessons', children: ['el_segments', 'el_questions', 'el_spare_questions', 'el_vocab', 'el_notes', 'el_translations'] },
-	{ table: 'il_lessons', children: ['il_sentences', 'il_vocab', 'il_translations'] },
+	{ table: 'el_lessons', children: ['el_segments', 'el_questions', 'el_spare_questions', 'el_notes', 'el_translations'] },
+	{ table: 'il_lessons', children: ['il_sentences', 'il_translations'] },
 ]
 
 const literal = value => {

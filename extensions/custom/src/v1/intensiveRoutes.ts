@@ -12,7 +12,7 @@
  *   POST /intensive/ladder/know                 { sentence_id, typed, done[], knows? } -> the word (no knows), or the learner's answer saved (known / new) with the meaning of a new word
  *   POST /intensive/ladder/skip                     closed without answering
  *   POST /intensive/lessons/:key/feedback | /diag-vote   the result card (rating 1-3, tags, comment) | a thumb on one diagnosis *   GET  /intensive/lessons/:key/gist-answer    the answer, why, the sentences that hold it, key words by sentence
- *   GET  /intensive/lessons/:key/vocab          the words, phrases and structures worth learning (il_vocab), asked for on the result
+ *   GET  /intensive/lessons/:key/vocab          the words, phrases and patterns worth learning (lib/lessonItems.ts), asked for on the result
  *   POST /intensive/marks                       { attempt_id, sentence_id, marks: [{ idx, kind, guess? }] } -> the learner's labels on the result
  *   POST /intensive/check                       { sentence_id, typed, round 1|2, listens, reveal?, slow_typed?, attempt_id? } -> the words right and
  *                                               wrong, the sentence, its traps with the real sound; round 1 also gives a first label per miss.
@@ -52,6 +52,7 @@ import { thumbOf } from '../lib/extensive';
 import { TOPIC_JOINS, interestOf, lessonTopicSql, rankAll, topicsParam, nearestLevelFirst } from '../lib/recommend';
 import { EL, levelRowOf } from '../lib/extensive';
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
+import { itemsOf } from '../lib/lessonItems';
 import { UUID_RE } from '../lib/lessons';
 import { accessOf, type Access } from '../lib/gems/contentUnlocks';
 import { COIN, CoinError, earnCoins, unlockContent, walletOf } from '../lib/gems/coins';
@@ -408,16 +409,14 @@ export function registerIntensiveRoutes(router: any, context: any) {
 		const l = await findLesson(String(req.params.key));
 		if (!l || (l.status !== 'published' && !staffPreview(req))) return res.status(404).json({ success: false, message: 'Not found' });
 		if (!(await mayRead(req, l.id, !!l.is_premium))) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Locked' });
-		const tr = await trOf(l.id, langOf(req));
-		const items = await database('il_vocab as v').join('il_sentences_v as s', function (this: any) { this.on('s.lesson_id', 'v.lesson_id').andOn('s.n', 'v.sentence_n'); })
-			.select('v.id', 'v.term', 'v.forms', 'v.kind', 'v.meaning', database.raw('user_word_sense(lower(v.term), s.id, v.meaning) AS sense_id'), 's.id as sentence_id', 's.n', 's.text', 's.start_ms', 's.end_ms')
-			.where('v.lesson_id', l.id).orderBy('s.n').orderBy('v.date_created');
+		const items = await itemsOf(database, l.id, langOf(req));
 		// A single word also shows how it sounds
-		const words = items.map((v: any) => wordKey(v.term)).filter((w: string | null): w is string => !!w && !w.includes(' '));
+		const words = items.filter((v) => v.type === 'word' && !v.ipa).map((v) => wordKey(v.term)).filter((w): w is string => !!w && !w.includes(' '));
 		const ipa = new Map<string, string | null>((words.length ? await database('wiktionary_en').select('w', 'doc').whereIn('w', words) : []).map((r: any) => [r.w, cleanIpa(r.doc?.ipa)]));
-		return res.json({ success: true, data: items.map((v: any) => ({
-			id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, meaning: pickOr(tr, `vocab:${v.id}`, v.meaning), ipa: ipa.get(wordKey(v.term) || '') ?? null, sense_id: v.sense_id,
-			sentence_id: v.sentence_id, n: v.n, example: v.text, start: v.start_ms, end: v.end_ms,
+		return res.json({ success: true, data: items.map((v) => ({
+			id: v.id, type: v.type, term: v.term, surface: v.surface, forms: v.forms, kind: v.kind, meaning: v.meaning, note: v.note, usage: v.usage,
+			ipa: v.type === 'word' ? v.ipa ?? ipa.get(wordKey(v.term) || '') ?? null : null, sense_id: v.sense_id,
+			sentence_id: v.sentence_id, n: v.sentence_n, example: v.text, start: v.start, end: v.end,
 		})) });
 	}));
 

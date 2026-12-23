@@ -90,8 +90,9 @@ const PLACES = `FROM lex_entries e
 	LEFT JOIN source_videos sv ON sv.id = coalesce(l.source_video_id, o.source_video_id) AND sv.youtube_video_id IS NOT NULL
 	JOIN lex_sense_translations t ON t.sense_id = o.sense_id AND t.lang = '${BASE}' AND t.short <> ''
 		AND (o.owner_type = 'word' OR (o.start_ms IS NOT NULL AND sv.id IS NOT NULL))`;
-/** Another video's sentence (lib/wordExamples.ts) has no usage notes: for reviews, never the place a word is taught at */
-const TAUGHT_AT = `o.owner_type <> 'example'`;
+/** Another video's sentence (lib/wordExamples.ts) has no usage notes: for reviews, never the place a word is taught at.
+ *  A place in a lesson is taught at only once the team turned the meaning on for the daily session (lex_occurrences.daily) */
+const TAUGHT_AT = `o.owner_type <> 'example' AND o.daily`;
 
 /** Meanings were written by different hands: same casing and no full stop, so the look never gives the answer away */
 const tidy = (m: string) => m.trim().replace(/\.+$/, '').replace(/^\p{Lu}(?=\p{Ll}|\s)/u, (c) => c.toLowerCase());
@@ -272,7 +273,7 @@ function hashOf(text: string): number {
 	for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
 	return h >>> 0;
 }
-/** Every sense that can stand as a wrong answer for a word of this part of speech. lang null = the English gloss */
+/** Every sense that can stand as a wrong answer for a word of this part of speech (not one only lessons use, still unchecked). lang null = the English gloss */
 async function wrongPool(db: Db, lang: string | null, pos: string | null, basicOnly: boolean, phrase: boolean): Promise<Cand[]> {
 	const key = `${lang}|${pos}|${basicOnly}|${phrase}`;
 	const hit = POOLS.get(key);
@@ -280,7 +281,7 @@ async function wrongPool(db: Db, lang: string | null, pos: string | null, basicO
 	const rows = (await db.raw(`
 		SELECT s.id AS sense, s.entry_id AS entry, ${lang ? 't.short' : 's.gloss_en'} AS short
 		FROM lex_senses s ${lang ? 'JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang = ?' : ''}
-		WHERE s.teach AND s.merged_into IS NULL AND s.pos IS NOT DISTINCT FROM ? AND ${lang ? "t.short <> ''" : "s.gloss_en IS NOT NULL AND s.gloss_en <> ''"}
+		WHERE s.teach AND s.merged_into IS NULL AND NOT EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id HAVING NOT bool_or(o.daily)) AND s.pos IS NOT DISTINCT FROM ? AND ${lang ? "t.short <> ''" : "s.gloss_en IS NOT NULL AND s.gloss_en <> ''"}
 			AND (?::boolean = false OR s.source = 'basic_words')
 			AND (NOT ?::boolean OR EXISTS (SELECT 1 FROM lex_entries p WHERE p.id = s.entry_id AND p.kind <> 'word' AND p.cefr IS NOT NULL))`,
 		[...(lang ? [lang] : []), pos, basicOnly, phrase])).rows.map((x: any) => ({ sense: String(x.sense), entry: String(x.entry), short: String(x.short) }));

@@ -203,7 +203,7 @@ INSERT INTO lex_senses (id, entry_id, ord, source, {', '.join(SF)}) SELECT n.id,
 INSERT INTO lex_sense_translations (sense_id, lang, short, meaning, example_tr, source, reviewed) SELECT n.id, 'vi-VN', {', '.join('n.' + k for k in TF)} FROM _st n WHERE n.id = ANY(ARRAY[{','.join(f"'{i}'" for i in made)}]::uuid[]);
 INSERT INTO lex_sense_topics (sense_id, topic) SELECT sense_id, topic FROM jsonb_to_recordset({lit(topics)}) AS x(sense_id uuid, topic text);
 INSERT INTO lex_forms (entry_id, form) SELECT entry_id, form FROM jsonb_to_recordset({lit(forms)}) AS x(entry_id uuid, form text) ON CONFLICT DO NOTHING;
-SELECT sum(ensure_sense_places(id)) AS new_places FROM lex_entries WHERE id IN ({entries});
+SELECT sum(ensure_sense_places(id, true)) AS new_places FROM lex_entries WHERE id IN ({entries});
 COMMIT;
 """
 had = query(f"select coalesce(json_agg(id), '[]') from lex_occurrences where entry_id in ({entries})")

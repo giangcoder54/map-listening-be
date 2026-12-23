@@ -15,10 +15,10 @@
  * Lessons are written by Claude (docs/giao-trinh/tools/el_write.py) and reviewed here. Publishing
  * checks every part has a question, every question 3 options and an answer, and a closing question.
  */
-import { wordKey } from '../lib/dict';
 import { EFFECTIVE } from '../lib/videoTags';
 import { BASE_LANG, thumbOf } from '../lib/extensive';
 import { linesOf, putSub, subsOfLines, usedIn } from '../lib/lines';
+import { itemsOf } from '../lib/lessonItems';
 import { UUID_RE } from '../lib/lessons';
 import { isStaff } from '../lib/staff';
 import { otherLangs, readTr, writeTr, type TrRow } from '../lib/adminTr';
@@ -154,7 +154,7 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			database('el_questions').where('lesson_id', id).orderBy('n'),
 			database.raw(`SELECT k AS question_id, count(*)::int AS n, count(*) FILTER (WHERE (v->>'right')::boolean)::int AS right
 				FROM el_attempts a, jsonb_each(a.answers) e(k, v) WHERE a.lesson_id = ? GROUP BY k`, [id]),
-			database('el_vocab').where('lesson_id', id).orderBy('n'),
+			itemsOf(database, id, BASE_LANG),
 			database('el_notes').where('lesson_id', id).orderBy('n'),
 			database('el_spare_questions').where('lesson_id', id).orderBy('n'),
 		]);
@@ -169,7 +169,8 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			final: (() => { const f = questions.find((x: any) => !x.segment_id); return f ? q(f) : null; })(),
 			// Spare questions: kept for later, read-only here (not played by learners yet)
 			spares: spares.map((x: any) => ({ id: x.id, n: x.n, prompt: x.prompt, options: x.options, answer: x.answer, explain: x.explain, answer_start: x.answer_start, answer_end: x.answer_end, kind: x.kind, published: !!x.published })),
-			vocab: vocab.map((v: any) => ({ id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, meaning: v.meaning, at_start: v.at_start, at_end: v.at_end })),
+			// Saved on their own (adminLessonItemRoutes.ts), not with the lesson's form
+			vocab,
 			notes: notes.map((n: any) => ({ id: n.id, term: n.term, forms: n.forms || [], kind: n.kind, explain: n.explain, extra: n.extra, before: !!n.before })),
 			// The whole video, so the range can be moved; `tr` is the Vietnamese subtitle
 			// `id` is the shared line (edited through PUT /admin/lines/:id); `shared` = also in an Intensive lesson
@@ -239,14 +240,8 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			if (segs.some((s) => !s.questions.length)) return bad(res, 'Có đoạn chưa có câu hỏi');
 		}
 
-		const KIND_V = ['word', 'phrase', 'grammar'], KIND_N = ['person', 'org', 'place', 'culture', 'idiom'];
+		const KIND_N = ['person', 'org', 'place', 'culture', 'idiom'];
 		const strs = (v: any) => (Array.isArray(v) ? v.map((x: any) => String(x ?? '').trim()).filter(Boolean).slice(0, 12) : []);
-		const vocab = (Array.isArray(b.vocab) ? b.vocab : []).map((v: any) => ({ term: String(v?.term || '').trim().slice(0, 120), forms: strs(v?.forms), kind: KIND_V.includes(v?.kind) ? v.kind : 'word',
-			meaning: String(v?.meaning || '').trim().slice(0, 300), at_start: v?.at_start ?? null, at_end: v?.at_end ?? null })).filter((v: any) => v.term);
-		if (vocab.some((v: any) => !v.meaning)) return bad(res, 'Có từ vựng chưa có nghĩa');
-		// A saved item is kept by its word key (letters, spaces, ' and - only, up to 60): a structure that cannot be keyed could not be saved for review
-		const unkeyed = vocab.find((v: any) => v.kind === 'grammar' && !wordKey(v.term));
-		if (unkeyed) return bad(res, `Cấu trúc “${unkeyed.term}” chỉ được có chữ cái, dấu cách, ' và -, tối đa 60 ký tự (ví dụ “I reckon”)`);
 		const notes = (Array.isArray(b.notes) ? b.notes : []).map((n: any) => ({ term: String(n?.term || '').trim().slice(0, 120), forms: strs(n?.forms), kind: KIND_N.includes(n?.kind) ? n.kind : 'culture',
 			explain: String(n?.explain || '').trim().slice(0, 600), extra: n?.extra ? String(n.extra).trim().slice(0, 600) : null, before: !!n?.before })).filter((n: any) => n.term);
 		if (notes.some((n: any) => !n.explain)) return bad(res, 'Có ghi chú chưa có giải thích');
@@ -255,8 +250,6 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 
 		await database.transaction(async (trx: any) => {
 			await trx('el_lessons').where('id', id).update({ summary: b.summary ? String(b.summary).trim().slice(0, 1500) : null, explore: explore.length ? explore : null });
-			await trx('el_vocab').where('lesson_id', id).delete();
-			if (vocab.length) await trx('el_vocab').insert(vocab.map((v: any, i: number) => ({ ...v, lesson_id: id, n: i + 1 })));
 			await trx('el_notes').where('lesson_id', id).delete();
 			if (notes.length) await trx('el_notes').insert(notes.map((n: any, i: number) => ({ ...n, lesson_id: id, n: i + 1 })));
 			// Subtitles belong to the video's lines (sent by start time, every line that has one): only what changed is written,
@@ -362,10 +355,9 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 	const trRows = async (id: string) => {
 		const l = await database('el_lessons').where('id', id).first();
 		if (!l) return null;
-		const [questions, notes, vocab] = await Promise.all([
+		const [questions, notes] = await Promise.all([
 			database('el_questions as q').leftJoin('el_segments as s', 's.id', 'q.segment_id').select('q.*', 's.n as part').where('q.lesson_id', id).orderByRaw('s.n NULLS LAST, q.n'),
 			database('el_notes').where('lesson_id', id).orderBy('n'),
-			database('el_vocab').where('lesson_id', id).orderBy('n'),
 		]);
 		const rows: TrRow[] = [
 			{ key: 'title', label: 'Tên bài', base: l.title || '' },
@@ -379,7 +371,6 @@ export function registerAdminExtensiveRoutes(router: any, context: any) {
 			rows.push({ key: `q:${q.id}:prompt`, label: where, base: q.prompt || '' });
 			(q.options || []).forEach((o: string, i: number) => rows.push({ key: `q:${q.id}:o${i}`, label: `${where} · đáp án ${i + 1}`, base: o || '' }));
 		}
-		for (const v of vocab) rows.push({ key: `vocab:${v.n}`, label: `Từ vựng “${v.term}”`, base: v.meaning || '' });
 		for (const n of notes) {
 			rows.push({ key: `note:${n.n}`, label: `Ghi chú “${n.term}”`, base: n.explain || '' });
 			rows.push({ key: `note_extra:${n.n}`, label: `Ghi chú “${n.term}” · thêm`, base: n.extra || '' });

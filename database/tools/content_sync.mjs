@@ -25,8 +25,10 @@ const TABLES = [
 	'source_videos', 'video_tags', 'video_lines', 'video_lines_partial', 'video_line_translations',
 	'listening_groups', 'listening_groups_translations', 'listening_skills', 'listening_skills_translations',
 	'listening_lessons', 'listening_lessons_translations', 'listening_clips', 'listening_clip_lines',
-	'el_lessons', 'el_segments', 'el_questions', 'el_notes', 'el_vocab', 'el_translations', 'el_spare_questions',
-	'il_lessons', 'il_sentences', 'il_translations', 'il_vocab',
+	'el_lessons', 'el_segments', 'el_questions', 'el_notes', 'el_translations', 'el_spare_questions',
+	'il_lessons', 'il_sentences', 'il_translations',
+	// Grammar patterns and where they are heard, notes on spoken lines (2027-04-27)
+	'grammar_patterns', 'grammar_pattern_translations', 'grammar_pattern_places', 'line_notes', 'line_note_translations',
 	'phrases', 'phrases_translations', 'phrase_clips', 'practice_videos',
 	// Where each question's answer is spoken (2027-03-05): lines first, then the questions that point at them
 	'question_lines',

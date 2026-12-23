@@ -47,8 +47,8 @@ ok('Clip: dòng tự dựng theo lời mới', (await linesOfClip(c.id)).map((l)
 ok('Video: sửa thẳng qua Directus bị chặn', (await call(staff, 'PATCH', `/items/source_videos/${(await q('SELECT id FROM source_videos LIMIT 1'))[0].id}`, { title: 'x' })).s === 403);
 
 // Intensive: a new sentence is a line
-await q(`DELETE FROM il_attempts WHERE lesson_id IN (SELECT id FROM il_lessons WHERE status = 'draft')`); await q(`DELETE FROM il_vocab WHERE lesson_id IN (SELECT id FROM il_lessons WHERE status = 'draft')`); await q(`DELETE FROM il_translations WHERE lesson_id IN (SELECT id FROM il_lessons WHERE status = 'draft')`);
-const [il] = await q(`SELECT l.id, l.source_video_id, max(s.n)::int AS n FROM il_lessons l JOIN il_sentences s ON s.lesson_id = l.id WHERE l.status = 'draft' AND NOT EXISTS (SELECT 1 FROM il_attempts a WHERE a.lesson_id = l.id) AND NOT EXISTS (SELECT 1 FROM il_vocab a WHERE a.lesson_id = l.id) AND NOT EXISTS (SELECT 1 FROM il_translations a WHERE a.lesson_id = l.id) GROUP BY 1, 2 LIMIT 1`);
+await q(`DELETE FROM il_attempts WHERE lesson_id IN (SELECT id FROM il_lessons WHERE status = 'draft')`); await q(`DELETE FROM il_translations WHERE lesson_id IN (SELECT id FROM il_lessons WHERE status = 'draft')`);
+const [il] = await q(`SELECT l.id, l.source_video_id, max(s.n)::int AS n FROM il_lessons l JOIN il_sentences s ON s.lesson_id = l.id WHERE l.status = 'draft' AND NOT EXISTS (SELECT 1 FROM il_attempts a WHERE a.lesson_id = l.id) AND NOT EXISTS (SELECT 1 FROM il_translations a WHERE a.lesson_id = l.id) GROUP BY 1, 2 LIMIT 1`);
 if (il) {
 	r = await call(staff, 'POST', `/v1/admin/intensive/${il.id}/sentences`, { after: il.n, text: 'A brand new test sentence.', start_ms: 900000, end_ms: 902000 });
 	ok('Intensive: thêm câu', r.s === 200 && (await q(`SELECT text FROM il_sentences_v WHERE lesson_id = $1 AND n = $2`, [il.id, il.n + 1]))[0]?.text === 'A brand new test sentence.', r.s + r.text);

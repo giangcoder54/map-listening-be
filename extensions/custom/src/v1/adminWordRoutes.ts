@@ -2,7 +2,7 @@
  * Words and phrases of the "new words" stage (/admin/library?tab=words): the level that decides who is taught a word, and what
  * it means. A word with no level is never asked. Each meaning can have a level of its own (lex_senses.cefr, empty = the word's),
  * its own pronunciation when it is read differently, an English definition (gloss_en), and can be marked not to be taught (it stays in the form). A meaning with a level and an example is
- * taught on its own (ensure_sense_places). One merged into another (merged_into) is kept for history and not shown. Levels were first filled from the CEFR-J list
+ * given a place of its own (ensure_sense_places), taught once the meaning is turned on (lex_occurrences.daily). One merged into another (merged_into) is kept for history and not shown. Levels were first filled from the CEFR-J list
  * (database/migrations/2027-02-07_word_levels.sql); the team changes them here.
  *
  *   GET    /admin/words              list ?level&topic&q&page&limit (level = A1..C1 or none; topic = a code or general, a word of
@@ -14,6 +14,8 @@
  *                                    deleted; a note emptied is removed. A meaning's topics (none = general word) are then marked
  *                                    checked, so lexicon_sync.mjs leaves them alone
  *   PUT    /admin/words/:id/level    { level }
+ *   PUT    /admin/words/senses/:sense/daily  { on } teach this meaning in the daily session, or stop. Off for a new meaning; 422 says
+ *                                    what it still lacks
  *   PUT    /admin/words/:id/occurrences/:occurrence/cover  { cover } for this clip
  *   DELETE /admin/words/:id          delete one no session has taught (409 otherwise: take its level away instead)
  */
@@ -48,7 +50,7 @@ const pairOf = (en: unknown, wrong: unknown, tr: unknown) => {
 const badPair = (p: ReturnType<typeof pairOf>) => !!p && (!/^[^[\]]*\[[^[\]]+\][^[\]]*$/.test(p.en) || !p.wrong.length
 	|| p.wrong.some((w) => p.en.toLowerCase().includes(`[${w.toLowerCase()}]`)));
 /** The meanings the team sees: those written for this stage, and any a question points at. `s` = lex_senses */
-const SHOWN = `s.merged_into IS NULL AND (s.source IN ('basic_words', 'admin') OR EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.owner_type IN ('el_lesson', 'word')))`;
+const SHOWN = `s.merged_into IS NULL AND (s.source IN ('basic_words', 'admin') OR EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.owner_type IN ('el_lesson', 'il_sentence', 'word')))`;
 /** What the form of a word holds: those, and the ones marked not to be taught, so they can be taught again */
 const IN_FORM = `(${SHOWN} OR (s.merged_into IS NULL AND NOT s.teach))`;
 /** The topics of a word: those of the meanings the team sees */
@@ -118,12 +120,13 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		const e = await find(String(req.params.id));
 		if (!e) return missing(res);
 		const rows = (await database.raw(`
-			SELECT s.id, s.pos, s.cefr, s.ipa_us, s.teach, s.gloss_en, s.example_en, ARRAY(SELECT x.topic FROM lex_sense_topics x WHERE x.sense_id = s.id ORDER BY 1) AS topics, t.lang, t.short, t.meaning, t.example_tr FROM lex_senses s LEFT JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang IN (?, ?)
+			SELECT s.id, s.pos, s.cefr, s.ipa_us, s.teach, s.gloss_en, s.example_en, ARRAY(SELECT x.topic FROM lex_sense_topics x WHERE x.sense_id = s.id ORDER BY 1) AS topics,
+				EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND o.daily) AS daily, (SELECT count(DISTINCT i.lesson_id)::int FROM lesson_items i WHERE i.sense_id = s.id) AS lessons, t.lang, t.short, t.meaning, t.example_tr FROM lex_senses s LEFT JOIN lex_sense_translations t ON t.sense_id = s.id AND t.lang IN (?, ?)
 			WHERE s.entry_id = ? AND ${IN_FORM}
 			ORDER BY EXISTS (SELECT 1 FROM lex_occurrences o WHERE o.sense_id = s.id AND (o.owner_type = 'el_lesson' OR (o.owner_type = 'word' AND o.n IS NULL))) DESC, s.teach DESC, s.ord`, [BASE, OTHER, e.id])).rows;
 		const senses = new Map<string, any>();
 		for (const r of rows) {
-			const s = senses.get(r.id) ?? senses.set(r.id, { id: r.id, pos: r.pos, cefr: r.cefr, ipa: r.ipa_us || '', teach: r.teach, short: '', meaning: '', en: r.gloss_en || '', example: r.example_en || '', example_tr: '', topics: r.topics }).get(r.id);
+			const s = senses.get(r.id) ?? senses.set(r.id, { id: r.id, pos: r.pos, cefr: r.cefr, ipa: r.ipa_us || '', teach: r.teach, short: '', meaning: '', en: r.gloss_en || '', example: r.example_en || '', example_tr: '', topics: r.topics, daily: r.daily, lessons: r.lessons }).get(r.id);
 			if (r.lang === BASE) { s.short = r.short; s.meaning = r.meaning; s.example_tr = r.example_tr || ''; }
 			if (r.lang === OTHER) s.en = r.short;
 		}
@@ -166,6 +169,15 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		return changed ? res.json({ success: true }) : missing(res);
 	}));
 
+	/** What a meaning still needs before the daily session may teach it (set_sense_daily) */
+	const NEEDS: Record<string, string> = { sense: 'nghĩa này không còn', stopped: 'bỏ dấu “Ngừng dạy nghĩa này”', meaning: 'xem lại nghĩa rồi bấm Lưu để xác nhận', definition: 'nghĩa tiếng Anh', level: 'trình độ', example: 'câu ví dụ Anh và Việt (chưa bài Extensive đã duyệt nào có nghĩa này)' };
+	router.put('/admin/words/senses/:sense/daily', staff(async (req, res) => {
+		if (!UUID_RE.test(String(req.params.sense)) || typeof req.body?.on !== 'boolean') return bad(res, 'Bad request');
+		const lacks: string[] = (await database.raw('SELECT set_sense_daily(?::uuid, ?::boolean) AS lacks', [req.params.sense, req.body.on])).rows[0].lacks ?? [];
+		if (lacks.length) return res.status(422).json({ success: false, message: `Chưa bật dạy được. Còn thiếu: ${lacks.map((k) => NEEDS[k] ?? k).join('; ')}` });
+		return res.json({ success: true });
+	}));
+
 	/** The level a meaning is given here is a checked one; one that was not changed keeps where it came from */
 	const senseLevel = async (trx: any, senseId: string, v: unknown) => {
 		if (v === undefined) return;
@@ -205,7 +217,7 @@ export function registerAdminWordRoutes(router: any, context: any) {
 		if (await database('lex_entries').where('norm', word).first('id')) return bad(res, 'Từ này đã có, tìm trong danh sách rồi sửa');
 		// The clip the learner hears: the first Extensive video that says the word
 		const found = (await database.raw(`
-			SELECT l.id AS lesson, v.start_ms AS start, v.end_ms AS "end"
+			SELECT l.id AS lesson, v.id AS line, v.start_ms AS start, v.end_ms AS "end"
 			FROM video_lines v JOIN el_lessons l ON l.source_video_id = v.source_video_id AND v.start_ms < l.end_ms AND v.end_ms > l.start_ms
 			JOIN source_videos sv ON sv.id = v.source_video_id AND sv.youtube_video_id IS NOT NULL
 			WHERE v.kind = 'sentence' AND v.text ~* ? LIMIT 1`, [`\\m${word}\\M`])).rows[0];
@@ -215,7 +227,7 @@ export function registerAdminWordRoutes(router: any, context: any) {
 			const ids: string[] = [];
 			for (const [i, s] of senses.entries()) ids.push(await addSense(trx, e.id, i + 1, s));
 			await trx('lex_occurrences').insert(found
-				? { entry_id: e.id, sense_id: ids[0], owner_type: 'el_lesson', owner_id: found.lesson, surface: word, start_ms: found.start, end_ms: found.end }
+				? { entry_id: e.id, sense_id: ids[0], owner_type: 'el_lesson', owner_id: found.lesson, surface: word, start_ms: found.start, end_ms: found.end, line_id: found.line }
 				: { entry_id: e.id, sense_id: ids[0], owner_type: 'word', owner_id: e.id, surface: word });
 			await trx.raw('SELECT ensure_sense_places(?::uuid)', [e.id]);
 			return e.id;

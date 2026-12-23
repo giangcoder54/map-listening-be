@@ -122,3 +122,7 @@
 2027-04-24_video_play_errors.sql
 2027-04-25_sense_teaching.sql
 2027-04-26_words_by_sense.sql
+2027-04-27_lesson_language_items.sql
+2027-04-28_word_place_line_daily.sql
+2027-04-29_lesson_items_read.sql
+2027-04-30_drop_lesson_vocab_tables.sql

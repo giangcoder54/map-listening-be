@@ -6,10 +6,6 @@ WITH el_no_lines AS (
 ), clip_words AS (
 	SELECT c.id, clip_key(c.transcript) AS said, (SELECT string_agg(clip_key(v.text), '' ORDER BY x.sort) FROM listening_clip_lines x JOIN video_lines v ON v.id = x.line_id WHERE x.clip_id = c.id) AS lines
 	FROM listening_clips c WHERE c.status = 'published' AND c.role IS NOT NULL
-), vocab AS (
-	SELECT 'el' AS src, id, lower(trim(term)) AS term FROM el_vocab UNION ALL SELECT 'il', id, lower(trim(term)) FROM il_vocab
-), vocab_senses AS (
-	SELECT v.src, v.id, count(DISTINCT e.id) AS entries, count(s.id) AS senses FROM vocab v LEFT JOIN lex_entries e ON e.norm = v.term LEFT JOIN lex_senses s ON s.entry_id = e.id GROUP BY 1, 2
 ), both_stop AS (
 	SELECT i.id, i.source_id, i.state FROM learn_items i WHERE i.source = 'clip'
 ), known AS (
@@ -44,12 +40,10 @@ SELECT * FROM (VALUES
 	('2', 'W04', 'mục từ không có nghĩa', (SELECT count(*) FROM lex_entries e WHERE NOT EXISTS (SELECT 1 FROM lex_senses s WHERE s.entry_id = e.id)), '-'),
 	('2', 'W05', 'ví dụ trỏ nghĩa của mục từ khác', (SELECT count(*) FROM lex_occurrences o JOIN lex_senses s ON s.id = o.sense_id WHERE s.entry_id <> o.entry_id), '0'),
 	('2', 'W06', 'ví dụ mất chủ (bài, câu, clip không còn)', (SELECT count(*) FROM lex_occurrences o WHERE (o.owner_type = 'el_lesson' AND NOT EXISTS (SELECT 1 FROM el_lessons x WHERE x.id = o.owner_id)) OR (o.owner_type = 'il_sentence' AND NOT EXISTS (SELECT 1 FROM il_sentences x WHERE x.id = o.owner_id)) OR (o.owner_type = 'll_clip' AND NOT EXISTS (SELECT 1 FROM listening_clips x WHERE x.id = o.owner_id))), '0'),
-	('2', 'W07', 'từ của bài Extensive (el_vocab)', (SELECT count(*) FROM el_vocab), '0'),
-	('2', 'W08', '  trong đó bài đã gắn sẵn đúng một nghĩa trong kho', (SELECT count(*) FROM (SELECT v.id FROM el_vocab v JOIN lex_occurrences o ON o.owner_type = 'el_lesson' AND o.owner_id = v.lesson_id AND o.sense_id IS NOT NULL JOIN lex_entries e ON e.id = o.entry_id AND e.norm = lower(trim(v.term)) GROUP BY v.id HAVING count(DISTINCT o.sense_id) = 1) x), '-'),
-	('2', 'W09', '  trong đó không có trong kho', (SELECT count(*) FROM vocab_senses WHERE src = 'el' AND entries = 0), '-'),
-	('2', 'W10', 'từ của bài Intensive (il_vocab)', (SELECT count(*) FROM il_vocab), '0'),
-	('2', 'W11', '  trong đó khớp đúng một nghĩa', (SELECT count(*) FROM vocab_senses WHERE src = 'il' AND senses = 1), '-'),
-	('2', 'W12', '  trong đó không có trong kho', (SELECT count(*) FROM vocab_senses WHERE src = 'il' AND entries = 0), '-'),
+	('2', 'W07', 'mục học của bài không có nghĩa tiếng Việt', (SELECT count(*) FROM lesson_items i WHERE NOT EXISTS (SELECT 1 FROM lex_sense_translations t WHERE t.sense_id = i.sense_id AND t.lang = 'vi-VN' AND t.short <> '')
+		AND NOT EXISTS (SELECT 1 FROM grammar_pattern_translations t WHERE t.pattern_id = i.pattern_id AND t.lang = 'vi-VN') AND NOT EXISTS (SELECT 1 FROM line_note_translations t WHERE t.note_id = i.id AND t.lang = 'vi-VN')), '0'),
+	('2', 'W08', 'mục học của bài không gắn câu trong transcript', (SELECT count(*) FROM lesson_items WHERE line_id IS NULL), '0'),
+	('2', 'W10', 'từ có trong danh sách của bài nhưng không trỏ nghĩa nào', (SELECT count(*) FROM lex_occurrences WHERE owner_type IN ('el_lesson', 'il_sentence') AND n IS NOT NULL AND sense_id IS NULL), '0'),
 	('2', 'W13', 'từ vừa có trong kho vừa có trong từ điển rộng', (SELECT count(DISTINCT e.norm) FROM lex_entries e JOIN word_meanings m ON m.word = e.norm), '-'),
 	('2', 'P01', 'cụm Phrase Lab chưa có trong kho', (SELECT count(*) FROM phrases p WHERE NOT EXISTS (SELECT 1 FROM lex_entries e WHERE e.norm = lower(p.text_normalized))), '0'),
 	-- 3 questions and channels

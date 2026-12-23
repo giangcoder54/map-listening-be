@@ -401,10 +401,9 @@ export function registerAdminIntensiveRoutes(router: any, context: any) {
 	}));
 
 	/** Fix one sentence: its text and/or its time range in ms (the team listens with the player and corrects it) */
-	/** Sentences are numbered (n) and translations, vocabulary and attempts point at those numbers: they move only while nothing does */
+	/** Sentences are numbered (n) and translations and attempts point at those numbers: they move only while nothing does */
 	const renumberBlocked = async (id: string, status: string) => status === 'published'
 		|| !!(await database('il_attempts').where('lesson_id', id).first('id'))
-		|| !!(await database('il_vocab').where('lesson_id', id).first('id'))
 		|| !!(await database('il_translations').where('lesson_id', id).where('key', 'like', 's%').first('key'));
 
 	router.put('/admin/intensive/:id/info', staff(async (req, res) => {

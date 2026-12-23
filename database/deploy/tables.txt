@@ -19,11 +19,14 @@ el_questions content
 el_spare_questions content
 el_segments content
 el_translations content
-el_vocab content
 il_lessons content
 il_sentences content
 il_translations content
-il_vocab content
+grammar_patterns content
+grammar_pattern_translations content
+grammar_pattern_places content
+line_notes content
+line_note_translations content
 listening_clip_lines content
 listening_clip_questions content
 listening_clips content

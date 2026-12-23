@@ -1,3 +1,4 @@
+ALTER TABLE source_videos ADD COLUMN IF NOT EXISTS burned_subs_band numeric;
 ALTER TABLE source_videos ADD COLUMN IF NOT EXISTS title text;
 ALTER TABLE el_lessons ADD COLUMN IF NOT EXISTS short_id text;
 ALTER TABLE el_lessons ADD COLUMN IF NOT EXISTS level int;
@@ -21,7 +22,18 @@ CREATE TABLE IF NOT EXISTS el_attempts (
     date_created timestamptz DEFAULT now(), finished_at timestamptz
 );
 CREATE TABLE IF NOT EXISTS el_translations (lesson_id uuid, lang text, key text, text text);
-CREATE TABLE IF NOT EXISTS el_vocab (id uuid PRIMARY KEY, lesson_id uuid, n int, term text, forms text[]);
+-- What the shared word store gives a lesson (src/lib/lessonItems.ts), empty here
+CREATE TABLE IF NOT EXISTS lex_entries (id uuid PRIMARY KEY, lemma text, norm text, kind text, ipa_us text);
+CREATE TABLE IF NOT EXISTS lex_senses (id uuid PRIMARY KEY, entry_id uuid, pos text, gloss_en text, ipa_us text);
+CREATE TABLE IF NOT EXISTS lex_sense_translations (sense_id uuid, lang text, short text, meaning text);
+CREATE TABLE IF NOT EXISTS lex_forms (entry_id uuid, form text);
+CREATE TABLE IF NOT EXISTS lex_notes (occurrence_id uuid, lang text, usage jsonb);
+CREATE TABLE IF NOT EXISTS lex_occurrences (id uuid PRIMARY KEY, line_id uuid);
+ALTER TABLE lex_occurrences ADD COLUMN IF NOT EXISTS id uuid;
+ALTER TABLE lex_occurrences ADD COLUMN IF NOT EXISTS daily boolean;
+CREATE TABLE IF NOT EXISTS grammar_pattern_translations (pattern_id uuid, lang text, meaning text, note text);
+CREATE TABLE IF NOT EXISTS line_note_translations (note_id uuid, lang text, text text);
+CREATE TABLE IF NOT EXISTS lesson_items (id uuid, lesson_id uuid, sentence_id uuid, n int, type text, kind text, term text, surface text, entry_id uuid, sense_id uuid, pattern_id uuid, line_id uuid);
 CREATE TABLE IF NOT EXISTS el_notes (id uuid PRIMARY KEY, lesson_id uuid, n int, term text, forms text[], kind text, explain text, before boolean);
 CREATE TABLE IF NOT EXISTS video_topics (code text, name text);
 CREATE TABLE IF NOT EXISTS video_topic_translations (code text, lang text, name text);

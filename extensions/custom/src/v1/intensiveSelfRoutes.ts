@@ -13,6 +13,7 @@ import { wordKey } from '../lib/dict';
 import { ilVersionOf, type IlDeliveredContent } from '../lib/ilAttemptContent';
 import { NOTE_MAX, checkNotes, noteCheckOf } from '../lib/ilNotes';
 import { diffWords } from '../lib/intensive';
+import { itemsOf, keysOf } from '../lib/lessonItems';
 import { UUID_RE } from '../lib/lessons';
 import { cleanIpa } from '../lib/meanings';
 import { touchStudy } from '../lib/studyTime';
@@ -110,18 +111,19 @@ export function registerIntensiveSelfRoutes(router: any, context: any) {
 		const lang = langOf(req.query?.lang);
 		const term = wordKey(span.words.join(' ')) ?? '';
 		if (!term) return res.json({ success: true, data: { term: span.words.join(' '), ipa: null, here: [], senses: [], dict: null } });
-		const [vocab, trs, entries] = await Promise.all([
-			database('il_vocab').where({ lesson_id: a.lesson_id, sentence_n: span.s.n }).select('id', 'term', 'forms', 'meaning', database.raw('user_word_sense(lower(term), ?::uuid, meaning) AS sense_id', [span.s.id])),
-			lang === 'vi-VN' ? [] : database('il_translations').where({ lesson_id: a.lesson_id, lang }).where('key', 'like', 'vocab:%').select('key', 'text'),
+		const [items, entries] = await Promise.all([
+			itemsOf(database, a.lesson_id, lang, { sentence: span.s.id }),
 			database('lex_entries as e').where('e.norm', term).orWhereExists(database('lex_forms as f').whereRaw('f.entry_id = e.id').where('f.form', term))
 				.select('e.id', 'e.lemma', 'e.kind', 'e.ipa_us', 'e.norm').limit(4),
 		]);
 		// What the passage's author wrote: the meaning in this very sentence. Also a longer phrase the span is part of
 		const inside = (long: string, short: string) => ` ${long} `.includes(` ${short} `);
-		const here = vocab.map((v: any) => {
-			const names = [v.term, ...(v.forms || [])].map((x: string) => wordKey(x)).filter(Boolean) as string[];
-			return { term: v.term as string, meaning: (trs.find((t: any) => t.key === `vocab:${v.id}`)?.text ?? v.meaning) as string, exact: names.includes(term), sense_id: v.sense_id as string | null, part: names.some((n) => inside(n, term)) };
-		}).filter((v: any) => v.exact || v.part).sort((x: any, y: any) => Number(y.exact) - Number(x.exact)).map(({ part, ...v }: any) => v);
+		const here = items.map((v) => {
+			// Picked as it is said here ("a complete disaster"): what the whole of it means
+			const whole = v.usage && wordKey(v.surface) === term && wordKey(v.term) !== term ? v.usage : null;
+			const names = keysOf(v);
+			return { term: whole?.en ?? v.term, meaning: whole?.tr ?? v.meaning, exact: names.includes(term), sense_id: v.sense_id, part: names.some((n) => inside(n, term)) };
+		}).filter((v) => v.exact || v.part).sort((x, y) => Number(y.exact) - Number(x.exact)).map(({ part, ...v }) => v);
 		const senses = entries.length ? await database('lex_senses as s').join('lex_sense_translations as t', function (this: any) { this.on('t.sense_id', 's.id').andOnVal('t.lang', lang); })
 			.join('lex_entries as e', 'e.id', 's.entry_id').whereIn('s.entry_id', entries.map((e: any) => e.id)).whereNull('s.merged_into').orderBy([{ column: 's.teach', order: 'desc' }, { column: 'e.homograph' }, { column: 's.ord' }]).limit(6)
 			.select('s.id', 'e.lemma', 's.pos', 't.short', 's.gloss_en') : [];

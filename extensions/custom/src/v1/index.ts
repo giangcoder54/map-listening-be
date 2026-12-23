@@ -55,7 +55,7 @@ import { registerFriendsRoutes } from './friendsRoutes';
 import { registerReviewRoutes } from './reviewRoutes';
 import { registerInterestRoutes } from './interestRoutes';
 import { registerAdminIntensiveRoutes } from './adminIntensiveRoutes';
-import { registerAdminIlVocabRoutes } from './adminIlVocabRoutes';
+import { registerAdminLessonItemRoutes } from './adminLessonItemRoutes';
 import { registerAdminLinesRoutes } from './adminLinesRoutes';
 import { staffRole } from '../lib/staff';
 import { clientIp, isLimited } from '../lib/rateLimit';
@@ -388,7 +388,7 @@ export default defineEndpoint((router, context) => {
 	registerReviewRoutes(router, context);
 	registerInterestRoutes(router, context);
 	registerAdminIntensiveRoutes(router, context);
-	registerAdminIlVocabRoutes(router, context);
+	registerAdminLessonItemRoutes(router, context);
 	registerAdminLinesRoutes(router, context);
 
 	// =====================================================================

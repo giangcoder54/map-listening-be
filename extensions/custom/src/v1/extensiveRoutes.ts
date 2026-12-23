@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { searchLessonIds, searchWords } from '../lib/lessonSearch';
 import { linesOf, plainTr, subsOfLines } from '../lib/lines';
 import { BASE_LANG, EL, RESUME_DAYS, isGood, langOf, levelRowOf, moveAfter, testedLevelOf, thumbOf } from '../lib/extensive';
+import { itemsOf, savableItem, savedItems } from '../lib/lessonItems';
 import { UUID_RE } from '../lib/lessons';
 import { wordKey } from '../lib/dict';
 import { cleanIpa } from '../lib/meanings';
@@ -276,7 +277,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		const lang = langOf(req.query?.lang);
 		const [me, vocab, notes, tr, finished] = await Promise.all([
 			meOf(userId),
-			database('el_vocab').select('id', 'term', 'forms').where('lesson_id', l.id),
+			itemsOf(database, l.id, lang),
 			database('el_notes').select('id', 'n', 'term', 'forms', 'kind', 'explain', 'before').where('lesson_id', l.id).orderBy('n'),
 			trOf(l.id, lang),
 			userId ? database('el_attempts').select('id').where({ user_id: userId, lesson_id: l.id }).whereNotNull('finished_at').orderBy('finished_at', 'desc').first() : null,
@@ -286,7 +287,7 @@ export function registerExtensiveRoutes(router: any, context: any) {
 			id: l.id, short_id: l.short_id, title: pickOr(tr, 'title', l.title), level: Math.min(9, l.level), topic: l.topic, intro: pickOr(tr, 'intro', l.intro), listen_for: pickOr(tr, 'listen_for', l.listen_for),
 			channel: l.channel_name, video_title: l.video_title, ...playback,
 			is_premium: !!l.is_premium, locked, price: l.is_premium ? acc.price : null, status: l.status,
-			marks: [...vocab.map((v: any) => ({ k: 'v', id: v.id, forms: [v.term, ...(v.forms || [])] })), ...notes.map((n: any) => ({ k: 'n', id: n.id, forms: [n.term, ...(n.forms || [])] }))],
+			marks: [...vocab.map((v: any) => ({ k: 'v', id: v.id, forms: v.forms })), ...notes.map((n: any) => ({ k: 'n', id: n.id, forms: [n.term, ...(n.forms || [])] }))],
 			notes_before: locked ? [] : notes.filter((n: any) => n.before).map((n: any) => ({ id: n.id, term: n.term, kind: n.kind, explain: pickOr(tr, `note:${n.n}`, n.explain) })).filter((n: any) => n.explain),
 			progress: { unfinished: open ? { attempt_id: open.id, part: open.part } : null, finished: !!finished, last_id: finished?.id ?? null },
 			me,
@@ -536,28 +537,21 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		if (!l || (!version && (l.status !== 'published' && !(staff && req.query?.preview)))) return res.status(404).json({ success: false, message: 'Not found' });
 		if (!version && (await accessOf(database, userId, 'el', logger, [l.id])).locked(l) && !req.accountability?.admin) return res.status(403).json({ success: false, code: 'PREMIUM', message: 'Premium only' });
 		const lang = langOf(req.query?.lang);
-		const [vocab, notes, tr, saved] = await Promise.all([
-			database('el_vocab').where('lesson_id', l.id).orderBy('n'),
+		const [vocab, notes, tr] = await Promise.all([
+			itemsOf(database, l.id, lang),
 			database('el_notes').where('lesson_id', l.id).orderBy('n'),
 			trOf(l.id, lang),
-			userId ? savedVocab(userId, l.id) : new Set<string>(),
 		]);
-		const ipaMap = await ipaOf(vocab.filter((v: any) => v.kind !== 'grammar').map((v: any) => v.term));
-		// The whole video's lines once: the range, and the vocabulary examples cut from it
-		const all = await linesOf(database, l.source_video_id, Math.min(l.start_ms, ...vocab.map((v: any) => v.at_start ?? l.start_ms)), Math.max(l.end_ms, ...vocab.map((v: any) => v.at_end ?? (v.at_start ?? 0) + 1)));
-		const within = (from: number, to: number) => all.filter((c) => c.end > from && c.start < to);
-		const range = within(l.start_ms, l.end_ms);
+		const [ipaMap, saved] = await Promise.all([ipaOf(vocab.filter((v) => v.type === 'word' && !v.ipa).map((v) => v.term)), userId ? savedItems(database, userId, vocab) : new Set<string>()]);
+		const range = (await linesOf(database, l.source_video_id, l.start_ms, l.end_ms)).filter((c) => c.end > l.start_ms && c.start < l.end_ms);
 		// Each line's translation in the learner's language (video_line_translations; a stale one stays hidden)
 		const subOf = version ? new Map() : await subsOfLines(database, range.map((c) => c.id), lang);
 		const exploreList: string[] = (l.explore || []).map((t: string, i: number) => pick(tr, `explore:${i}`, t)).filter(Boolean);
 		const series = await seriesOf(l, userId, lang, staff && !!req.query?.preview);
 		return res.json({ success: true, data: {
 			lang, series, summary: pick(tr, 'summary', l.summary), explore: exploreList,
-			vocab: vocab.map((v: any) => {
-				const eg = v.at_start != null ? within(v.at_start, v.at_end ?? v.at_start + 1) : [];
-				return { id: v.id, term: v.term, forms: v.forms || [], kind: v.kind, ipa: ipaMap.get(wordKey(v.term) || '') ?? null, meaning: pick(tr, `vocab:${v.n}`, v.meaning),
-					example: eg.map((c) => c.text).join(' ') || null, at: eg.length ? { start: Math.min(...eg.map((c) => c.start)), end: Math.max(...eg.map((c) => c.end)) } : null, saved: saved.has(v.id) };
-			}).filter((v: any) => v.meaning),
+			vocab: vocab.map((v) => ({ id: v.id, type: v.type, term: v.term, forms: v.forms, kind: v.kind, ipa: v.type === 'word' ? v.ipa ?? ipaMap.get(wordKey(v.term) || '') ?? null : null, meaning: v.meaning, note: v.note, usage: v.usage,
+				example: v.text, at: { start: v.start, end: v.end }, saved: saved.has(v.id) })).filter((v) => v.meaning),
 			notes: notes.map((n: any) => ({ id: n.id, term: n.term, forms: n.forms || [], kind: n.kind, explain: pick(tr, `note:${n.n}`, n.explain), extra: pick(tr, `note_extra:${n.n}`, n.extra) })).filter((n: any) => n.explain),
 			// The transcript with its translation; `tr` is null when this language has none yet
 			lines: version?.lines ?? range.map(({ id, ...c }) => ({ ...c, tr: subOf.get(id)?.text ?? null })),
@@ -586,37 +580,22 @@ export function registerExtensiveRoutes(router: any, context: any) {
 		return res.json({ success: true });
 	}));
 
-	/** The lesson's words the learner has saved, by the meaning they have in this lesson */
-	const savedVocab = async (userId: string, lessonId: string): Promise<Set<string>> => {
-		const vocab: any[] = await database('el_vocab').where('lesson_id', lessonId).select('id', 'term', 'meaning');
-		const { rows } = await database.raw(`SELECT v.id FROM unnest(?::uuid[], ?::text[], ?::text[]) AS v(id, word, meaning)
-			JOIN user_words u ON u.user_id = ? AND u.word = v.word AND kept_sense(u.sense_id) IS NOT DISTINCT FROM user_word_sense(v.word, v.id, v.meaning)`,
-		[vocab.map((v) => v.id), vocab.map((v) => wordKey(v.term) || ''), vocab.map((v) => v.meaning), userId]);
-		return new Set(rows.map((r: any) => r.id));
-	};
-
 	router.post('/extensive/vocab/:id/save', wrap('save', async (req, res) => {
 		const userId = userOf(req);
 		const id = String(req.params.id);
 		if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 		if (!UUID_RE.test(id)) return res.status(400).json({ success: false, message: 'Bad id' });
 		// Saved into "Từ của tôi" (user_words, v1/wordsRoutes.ts), the one store every feature shares
-		const v = await database('el_vocab as v').join('el_lessons as l', 'l.id', 'v.lesson_id').join('source_videos as sv', 'sv.id', 'l.source_video_id')
-			.select('v.*', 'sv.youtube_video_id', 'l.source_video_id').where('v.id', id).first();
+		const v = await savableItem(database, id);
 		const word = v ? wordKey(v.term) : null;
 		if (!v || !word) return res.status(404).json({ success: false, message: 'Not found' });
-		if (req.body?.saved === false) {
-			// Only the meaning of this lesson: another meaning of the word keeps its card
-			const [{ sense }] = (await database.raw('SELECT user_word_sense(?, ?, ?) AS sense', [word, v.id, v.meaning])).rows;
-			await database('user_words').where({ user_id: userId, word }).whereRaw('kept_sense(sense_id) IS NOT DISTINCT FROM ?::uuid', [sense]).delete();
-		}
-		else {
-			const eg = v.at_start != null ? await linesOf(database, v.source_video_id, v.at_start, v.at_end ?? v.at_start + 1) : [];
-			const ipa = v.kind === 'grammar' ? null : (await ipaOf([v.term])).get(word) ?? null;
+		// Only the meaning of this lesson: another meaning of the word keeps its card
+		if (req.body?.saved === false) await database('user_words').where({ user_id: userId }).whereRaw('kept_sense(sense_id) = ?::uuid', [v.sense_id]).delete();
+		else if (!(await savedItems(database, userId, [v])).size) {
+			const video = await database('video_lines as l').join('source_videos as sv', 'sv.id', 'l.source_video_id').where('l.id', v.line_id).first('sv.youtube_video_id');
 			await database('user_words').insert({
-				user_id: userId, word, shown: v.term, forms: v.forms || [], meaning: v.meaning, ipa, source: 'extensive', source_id: v.id,
-				video_id: v.youtube_video_id, start_ms: eg.length ? Math.min(...eg.map((c) => c.start)) : v.at_start, end_ms: eg.length ? Math.max(...eg.map((c) => c.end)) : v.at_end,
-				example: eg.map((c) => c.text).join(' ') || null,
+				user_id: userId, word, sense_id: v.sense_id, shown: v.term, forms: v.forms.filter((f) => f !== v.term), meaning: v.meaning, ipa: v.ipa ?? (await ipaOf([v.term])).get(word) ?? null,
+				source: 'extensive', source_id: v.id, video_id: video?.youtube_video_id ?? null, start_ms: v.start, end_ms: v.end, example: v.text,
 			}).onConflict().ignore();
 		}
 		return res.json({ success: true, data: null });

@@ -33,8 +33,8 @@ const withStore = async (body: (trx: any, word: (norm: string, cefr: string | nu
 				await trx('lex_sense_translations').insert({ sense_id: x.id, lang: 'vi-VN', short: `${norm} nghĩa ${i + 1}`, meaning: `${norm} nghĩa ${i + 1}`, source: 'qa' });
 				ids.push(x.id);
 			}
-			await trx('lex_occurrences').insert({ entry_id: e.id, sense_id: ids[0], owner_type: 'word', owner_id: e.id, surface: norm });
-			await trx.raw('SELECT ensure_sense_places(?::uuid)', [e.id]);
+			await trx('lex_occurrences').insert({ entry_id: e.id, sense_id: ids[0], owner_type: 'word', owner_id: e.id, surface: norm, daily: true });
+			await trx.raw('SELECT ensure_sense_places(?::uuid, true)', [e.id]);
 			return { entry: e.id, senses: ids };
 		});
 	} finally { await trx.rollback(); }
